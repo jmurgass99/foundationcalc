@@ -70,6 +70,42 @@ class PunchingShearResult(BaseModel):
         return "PASS" if self.is_ok else "FAIL"
 
 
+# EN 1992-1-1 Tabla 6.1: k en función de c1/c2 (c1 = dimensión paralela a la excentricidad), interpolación lineal
+_K_TABLA_6_1 = ((0.5, 0.45), (1.0, 0.60), (2.0, 0.70), (3.0, 0.80))
+
+
+def _k_tabla_6_1(c1_sobre_c2: float) -> float:
+    r = c1_sobre_c2
+    if r <= _K_TABLA_6_1[0][0]:
+        return _K_TABLA_6_1[0][1]
+    if r >= _K_TABLA_6_1[-1][0]:
+        return _K_TABLA_6_1[-1][1]
+    for (x0, k0), (x1, k1) in zip(_K_TABLA_6_1[:-1], _K_TABLA_6_1[1:]):
+        if x0 <= r <= x1:
+            return k0 + (k1 - k0) * (r - x0) / (x1 - x0)
+    raise AssertionError("inalcanzable")
+
+
+def _w_perimetro(c1: float, c2: float, a: float) -> float:
+    """W del perímetro a distancia ``a`` de las caras (EC2 Ec. 6.41 generalizada; con a = 2d es W1). c1 paralela a e."""
+    return c1 ** 2 / 2.0 + c1 * c2 + 2.0 * c2 * a + 4.0 * a ** 2 + math.pi * a * c1
+
+
+def beta_con_momento(cx_m: float, cy_m: float, a_m: float, V_red_kN: float, *, Mx_kNm: float, My_kNm: float) -> float:
+    """beta = 1 + k_x·(|My|/V_red)·u/W_x + k_y·(|Mx|/V_red)·u/W_y  (EN 1992-1-1 §6.4.4(2) Ec. 6.51, un término por eje).
+
+    ``My`` (momento alrededor de Y) da excentricidad en X: c1 = cx. ``Mx`` da excentricidad en Y: c1 = cy. ``V_red`` es
+    la fuerza REDUCIDA en ese perímetro (la Ec. 6.51 divide el momento por V_Ed,red). La combinación biaxial es la
+    suma de los dos términos (cota superior).
+    """
+    if V_red_kN <= 0:
+        raise ValueError("V_red debe ser > 0 para calcular beta con momento")
+    u = 2.0 * (cx_m + cy_m) + 2.0 * math.pi * a_m
+    tx = _k_tabla_6_1(cx_m / cy_m) * (abs(My_kNm) / V_red_kN) * u / _w_perimetro(cx_m, cy_m, a_m)
+    ty = _k_tabla_6_1(cy_m / cx_m) * (abs(Mx_kNm) / V_red_kN) * u / _w_perimetro(cy_m, cx_m, a_m)
+    return 1.0 + tx + ty
+
+
 def punching_shear_check(
     foundation: RectangularFoundation,
     column: Column,
@@ -79,6 +115,9 @@ def punching_shear_check(
     rho_y: float,
     d_eff_m: float,
     gamma_c: float = 1.5,
+    *,
+    Mx_kNm: float = 0.0,
+    My_kNm: float = 0.0,
 ) -> PunchingShearResult:
     """EC2 punching shear of a column base: control perimeters scanned at a ≤ 2·d.
 
@@ -87,8 +126,17 @@ def punching_shear_check(
     resistance is v_Rd = C_Rd,c·k·(100·ρ_l·f_ck)^(1/3)·2d/a ≥ v_min·2d/a
     (ec. 6.50). The critical distance a is found by scanning 40 perimeters
     between 0.1·d and 2·d (or the footing edge, for compact footings); the
-    result reports the governing one. The soil pressure is taken uniform
-    (N/A), i.e. without the moment.
+    result reports the governing one. The soil pressure deducted is taken
+    uniform (N/A).
+
+    Moment (``Mx_kNm``, ``My_kNm``): with a declared moment, β in each
+    perimeter is the one of ec. 6.51 (k from Table 6.1, W of that perimeter,
+    moment divided by the REDUCED force), never below the position value
+    (1.15 / 1.40 / 1.50) used when no moment is given. Without moment the
+    result is identical to previous versions. Before this change the function did
+    not accept a moment and callers that knew the eccentricity dropped it
+    (3 × 3 m footing, 0.4 m column, d = 0.5 m, N = 1000 kN, M = 200 kN·m:
+    132.9 kPa at u1 instead of 153.7 kPa, 13.5 % on the unsafe side).
 
     Args:
         foundation: footing geometry.
@@ -98,10 +146,14 @@ def punching_shear_check(
         rho_x, rho_y: reinforcement ratios in two directions (e.g. 0.005).
         d_eff_m: effective depth of footing (m).
         gamma_c: concrete partial factor.
+        Mx_kNm, My_kNm: design moments at column base about X and Y (kN·m), concurrent with ``N_sd_kN``.
     """
     c1 = column.length / 1000.0
     c2 = column.width / 1000.0
     d = d_eff_m
+    if not (math.isfinite(Mx_kNm) and math.isfinite(My_kNm)):
+        raise ValueError("Mx_kNm y My_kNm deben ser finitos")
+    con_momento = abs(Mx_kNm) > 0.0 or abs(My_kNm) > 0.0
 
     # Critical perimeter at distance 2·d from the column face
     u1 = 2.0 * c1 + 2.0 * c2 + 4.0 * math.pi * d
@@ -113,7 +165,13 @@ def punching_shear_check(
     if A_footing <= 0:
         raise ValueError("Footing area must be positive.")
 
-    beta = column.punching_beta(foundation)
+    beta = column.punching_beta(foundation)       # beta de posición (sin momento declarado)
+
+    def _beta_en(a_val: float, F_red: float) -> float:
+        """beta del perímetro a distancia ``a``: Ec. 6.51 si hay momento (nunca por debajo del de posición)."""
+        if not con_momento or F_red <= 0.0:
+            return beta
+        return max(beta_con_momento(c1, c2, a_val, F_red, Mx_kNm=Mx_kNm, My_kNm=My_kNm), beta)
 
     # EC2 τ_Rd,c base, con el mínimo v_min = 0.035·k^1.5·fck^0.5 de la
     # ecuación (6.50) (antes faltaba: con cuantías bajas la resistencia salía
@@ -147,14 +205,15 @@ def punching_shear_check(
             u_a = 2.0 * (c1 + c2) + 2.0 * math.pi * a_val
             A_u_a = c1 * c2 + 2.0 * (c1 + c2) * a_val + math.pi * a_val ** 2
             F_sd_a = max(N_sd_kN * (A_footing - A_u_a) / A_footing, 0.0)
-            F_sd_ef_a = beta * F_sd_a
+            beta_a = _beta_en(float(a_val), F_sd_a)
+            F_sd_ef_a = beta_a * F_sd_a
             tau_sd_a = F_sd_ef_a / (u_a * d)
             tau_rd_a = tau_rd_kPa * (2.0 * d) / a_val
             util = tau_sd_a / tau_rd_a if tau_rd_a > 0 else float("inf")
             if util > max_util:
                 max_util = util
-                best = (float(a_val), u_a, F_sd_a, F_sd_ef_a, tau_sd_a, tau_rd_a)
-        a_crit, u_crit, F_sd, F_sd_ef, tau_sd, tau_rd_scaled = best
+                best = (float(a_val), u_a, F_sd_a, F_sd_ef_a, tau_sd_a, tau_rd_a, beta_a)
+        a_crit, u_crit, F_sd, F_sd_ef, tau_sd, tau_rd_scaled, beta = best
 
         return PunchingShearResult(
             u1=u_crit,
@@ -190,7 +249,8 @@ def punching_shear_check(
             if A_u_a >= A_footing:
                 continue
             F_sd_a = N_sd_kN * (1.0 - A_u_a / A_footing)
-            F_sd_ef_a = beta * F_sd_a
+            beta_a = _beta_en(float(a_val), F_sd_a)
+            F_sd_ef_a = beta_a * F_sd_a
             tau_sd_a = F_sd_ef_a / (u_a * d)
             scale = (2.0 * d) / a_val
             tau_rd_a = tau_rd_kPa * scale
@@ -198,12 +258,12 @@ def punching_shear_check(
 
             if util >= max_util or best_tuple is None:
                 max_util = util
-                best_tuple = (a_val, u_a, F_sd_a, F_sd_ef_a, tau_sd_a, tau_rd_a)
+                best_tuple = (a_val, u_a, F_sd_a, F_sd_ef_a, tau_sd_a, tau_rd_a, beta_a)
 
         if best_tuple is None:
             a_crit, u_crit, F_sd_crit, F_sd_ef_crit, tau_sd_crit, tau_rd_scaled = (0.5 * d, u1, 0.0, 0.0, 0.0, tau_rd_kPa * 4.0)
         else:
-            a_crit, u_crit, F_sd_crit, F_sd_ef_crit, tau_sd_crit, tau_rd_scaled = best_tuple
+            a_crit, u_crit, F_sd_crit, F_sd_ef_crit, tau_sd_crit, tau_rd_scaled, beta = best_tuple
 
         return PunchingShearResult(
             u1=u_crit,

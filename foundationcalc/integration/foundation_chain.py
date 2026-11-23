@@ -275,6 +275,9 @@ def foundation_chain_from_etabs(
             )
 
             d_eff = max(h - 0.05, 0.15)  # 50 mm de recubrimiento
+            # Momento de la ENVOLVENTE (mismo criterio que la flexion, mas abajo):
+            # n_max*e_max acota por arriba el de cada combinacion. Antes el
+            # punzonamiento lo descartaba y usaba el beta de posicion (1,15).
             p_res = punching_shear_check(
                 foundation=footing_geom,
                 column=col_geom,
@@ -283,6 +286,8 @@ def foundation_chain_from_etabs(
                 rho_x=0.005,
                 rho_y=0.005,
                 d_eff_m=d_eff,
+                My_kNm=n_max * float(summary.get("e_x_m", 0.0)),
+                Mx_kNm=n_max * float(summary.get("e_y_m", 0.0)),
             )
             punching_checks[node_id] = p_res
 

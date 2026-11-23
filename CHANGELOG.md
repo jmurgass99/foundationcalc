@@ -1,5 +1,16 @@
 # Changelog
 
+## Sin publicar
+
+### Corregido
+
+- **Punzonamiento con momento (EN 1992-1-1 §6.4.4(2), Ec. 6.51).** `punching_shear_check` no admitía momento y usaba el
+  β de posición (1,15 en pilar interior); la cadena `foundation_chain_from_etabs` y la página de escritorio conocían la
+  excentricidad y la descartaban. Zapata 3 × 3 m, pilar 0,40 m, d = 0,50 m, N = 1000 kN, M = 200 kN·m: 132,9 kPa en u1
+  frente a 153,7 kPa (13,5 % del lado inseguro). Ahora acepta `Mx_kNm` / `My_kNm` y aplica en cada perímetro
+  β = 1 + k·(M/V_red)·u/W (k de la Tabla 6.1, W del perímetro), nunca por debajo del β de posición. Sin momento el
+  resultado es idéntico. Nueva función pública `beta_con_momento`.
+
 ## 1.1.0 — 2026-11-01
 
 ### Corregido
