@@ -133,7 +133,10 @@ def punching_shear_check(
     perimeter is the one of ec. 6.51 (k from Table 6.1, W of that perimeter,
     moment divided by the REDUCED force), never below the position value
     (1.15 / 1.40 / 1.50) used when no moment is given. Without moment the
-    result is identical to previous versions. Before this change the function did
+    result is identical to previous versions, and ``beta`` in the result is the governing
+    value. ``My`` acts along ``column.length`` (X), ``Mx`` along ``column.width`` (Y). Limitation: u and W are the
+    interior-column ones; for edge and corner columns (EC2 §6.4.3(4)-(5), reduced perimeter u1*) the moment term
+    is computed with the full perimeter and only floored by 1.40 / 1.50, so it is not a §6.4.3(4)-(5) check. Before this change the function did
     not accept a moment and callers that knew the eccentricity dropped it
     (3 × 3 m footing, 0.4 m column, d = 0.5 m, N = 1000 kN, M = 200 kN·m:
     132.9 kPa at u1 instead of 153.7 kPa, 13.5 % on the unsafe side).

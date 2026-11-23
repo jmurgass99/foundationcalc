@@ -95,6 +95,10 @@ Eccentricity correction factor β:
 - Edge column: β = 1.40
 - Corner column: β = 1.50
 
+With a design moment at the column base (`Mx_kNm`, `My_kNm`), β of each scanned perimeter is that of
+EN 1992-1-1 §6.4.4(2), Eq. 6.51: β = 1 + k·(M_Ed/V_Ed,red)·u/W, with k from Table 6.1 and W of that perimeter
+(one term per axis), never below the position value above.
+
 Punching resistance (EC2):
 ```
 τ_Rd = (0.18/γ_c) · ξ · (100·ρ_l·f_ck)^(1/3)

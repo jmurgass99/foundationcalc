@@ -233,7 +233,7 @@ class CustomFootingPage(BasePage):
             foundation=fdn, column=col,
             N_sd_kN=N_total_d, fck_MPa=concrete.fck,
             rho_x=rho, rho_y=rho, d_eff_m=d_eff/1000,
-            My_kNm=M_at_base,   # EC2 Ec. 6.51: el momento en la base no se descarta
+            Mx_kNm=M_at_base,   # EC2 Ec. 6.51: el momento en la base (excentricidad a lo largo de B) no se descarta
         )
 
         # ---------- Output ----------
