@@ -400,3 +400,15 @@ def test_21_la_inercia_del_muro_no_lleva_kv():
             f = ((b / 1.25 + (1 + kv) * W * t) / (np.sqrt(1 - sen ** 2) + sen * t / f)).sum() / motor
         F.append(f)
     assert r.F == pytest.approx(min(F), rel=5e-3)
+
+
+@pytest.mark.parametrize("ag, indefinido", [(None, 1.68), (0.2, 1.37)])
+def test_22_los_circulos_no_atraviesan_la_zapata(ag, indefinido):
+    """Talud de 2 m, más bajo que el plano de apoyo a 2,5 m, sin berma. Antes daba F = 0,50 cortando el hormigón."""
+    from foundationcalc.zapatas import AccionSismica, Sismo
+    from foundationcalc.zapatas.sismo import combinaciones
+    z = Zapata(Lx=2, Ly=2, h=.6, D=2.5, pilar_x=.4, pilar_y=.4, estratos=[Estrato(espesor=60, gamma=19, phi=28)],
+               acciones=[Accion(nombre="G", tipo="G", N=200)], talud_frontal=TaludFrontal(beta=10, altura=2, berma=0, lado="+x"),
+               sismo=ag and Sismo(ag=ag, S=1.2, acciones=[AccionSismica(nombre="E", Vx=5)]))
+    F = talud.estabilidad_global(z, 200.0, True, combinaciones(z) if ag else None)[0].F
+    assert indefinido * .97 < F < indefinido * 1.05

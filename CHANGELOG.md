@@ -37,6 +37,7 @@
 
 ### Corregido
 
+- `zapatas`, `losas`: junto a un talud más bajo que la profundidad de apoyo ya no se cuentan círculos que atraviesan la cimentación (falso NO CUMPLE).
 - Taludes: una capa delgada que aflora se busca siempre; antes se descartaba si el talud era alto y podía dar CUMPLE. **Cambia resultados**.
 - Muros: el peso del alzado de espesor variable se aplica en su centro de gravedad, con el trasdós vertical; antes, en el centro de su base.
 - **Segunda ronda de la auditoría. Cambia resultados**:
