@@ -1,0 +1,188 @@
+"""Memoria de cálculo en PDF (reportlab) de una o varias zapatas."""
+
+from __future__ import annotations
+
+import io
+import re
+from datetime import date
+from typing import Iterable, Union
+from xml.sax.saxutils import escape
+
+from reportlab.graphics.shapes import Drawing, Line, Rect, String
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.units import mm
+from reportlab.platypus import KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+from .calculo import hundimiento_critico, peso, subpresion
+from .modelo import Resultado, Zapata
+
+AZUL = colors.HexColor("#1f4e79")
+COLOR = {"CUMPLE": colors.HexColor("#1b7f3b"), "NO CUMPLE": colors.HexColor("#b3261e"),
+         "NO COMPROBADO": colors.HexColor("#9a6700"), "INCOMPLETO": colors.HexColor("#9a6700")}
+# Las fuentes base de PDF no tienen griego: esos caracteres se escriben con Symbol.
+_SIMBOLOS = re.compile("[α-ωΑ-Ω≤≥√]+")
+
+_T = ParagraphStyle("t", fontName="Helvetica", fontSize=8.5, leading=11)
+_C = ParagraphStyle("c", parent=_T, fontSize=7.5, leading=9)
+_CB = ParagraphStyle("cb", parent=_C, fontName="Helvetica-Bold", textColor=colors.white)
+_H1 = ParagraphStyle("h1", parent=_T, fontName="Helvetica-Bold", fontSize=15, leading=19, textColor=AZUL)
+_H2 = ParagraphStyle("h2", parent=_T, fontName="Helvetica-Bold", fontSize=11, leading=14, textColor=AZUL, spaceBefore=8, spaceAfter=3)
+
+
+def _x(s: object) -> str:
+    return _SIMBOLOS.sub(lambda m: f'<font name="Symbol">{m[0]}</font>', escape(str(s)).replace("−", "-"))
+
+
+def _p(s, estilo=_T):
+    return Paragraph(_x(s), estilo)
+
+
+def n(v, dec: int = 2) -> str:
+    return "-" if v is None else f"{v:.{dec}f}".replace(".", ",")
+
+
+def _tabla(cab, filas, anchos, extra=()):
+    datos = [[_p(c, _CB) for c in cab]] + [[c if isinstance(c, Paragraph) else _p(c, _C) for c in f] for f in filas]
+    t = Table(datos, colWidths=[a * mm for a in anchos], repeatRows=1)
+    t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), AZUL), ("GRID", (0, 0), (-1, -1), 0.3, colors.lightgrey),
+                           ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("TOPPADDING", (0, 0), (-1, -1), 2),
+                           ("BOTTOMPADDING", (0, 0), (-1, -1), 2), *extra]))
+    return t
+
+
+def _croquis(r: Resultado) -> Drawing:
+    z = r.zapata
+    d = Drawing(170 * mm, 62 * mm)
+    e = min(70 / z.Lx, 48 / z.Ly) * mm
+    x0, y0 = 5 * mm, 8 * mm
+    trazo = dict(fillColor=None, strokeColor=colors.black, strokeWidth=0.8)
+    txt = dict(fontName="Helvetica", fontSize=7, textAnchor="middle")
+    d.add(Rect(x0, y0, z.Lx * e, z.Ly * e, **trazo))
+    d.add(Rect(x0 + (z.Lx - z.pilar_x) * e / 2, y0 + (z.Ly - z.pilar_y) * e / 2, z.pilar_x * e, z.pilar_y * e,
+               fillColor=colors.lightgrey, strokeColor=colors.black, strokeWidth=0.8))
+    d.add(String(x0 + z.Lx * e / 2, y0 - 9, f"Planta: Lx = {n(z.Lx)} m, Ly = {n(z.Ly)} m", **txt))
+    # Alzado según X
+    e2 = min(70 / z.Lx, 38 / max(z.D + 0.3, z.h + 0.6)) * mm
+    x1, yb = 92 * mm, 8 * mm
+    d.add(Rect(x1, yb, z.Lx * e2, z.h * e2, **trazo))
+    alto = max(z.D, z.h) + 0.25
+    d.add(Rect(x1 + (z.Lx - z.pilar_x) * e2 / 2, yb + z.h * e2, z.pilar_x * e2, (alto - z.h) * e2,
+               fillColor=colors.lightgrey, strokeColor=colors.black, strokeWidth=0.8))
+    d.add(Line(x1 - 8, yb + z.D * e2, x1 + z.Lx * e2 + 8, yb + z.D * e2, strokeColor=colors.brown, strokeWidth=0.6))
+    rec = z.recubrimiento / 1000 * e2
+    for a in r.armados:
+        if a.direccion == "X":
+            y = yb + rec if a.cara == "inferior" else yb + z.h * e2 - rec
+            d.add(Line(x1 + rec, y, x1 + z.Lx * e2 - rec, y, strokeColor=colors.red, strokeWidth=1.2))
+            if a.patilla:
+                sube = min(15 * a.diametro / 1000 * e2, z.h * e2 - 2 * rec)
+                for x in (x1 + rec, x1 + z.Lx * e2 - rec):
+                    d.add(Line(x, y, x, y + sube, strokeColor=colors.red, strokeWidth=1.2))
+    d.add(String(x1 + z.Lx * e2 / 2, yb - 9, f"Alzado: h = {n(z.h)} m, D = {n(z.D)} m", **txt))
+    return d
+
+
+def _desarrollo(z: Zapata) -> list:
+    h = hundimiento_critico(z)
+    if h is None or h["A"] <= 0:
+        return []
+    g = z.coeficientes
+    lineas = [
+        f"Combinación: {h['comb']}. Terreno: {h['estrato']}, {'con drenaje' if h['drenado'] else 'sin drenaje'}.",
+        f"Vd = {n(h['V'], 1)} kN; Hd = {n(h['H'], 1)} kN; ex = {n(h['ex'], 3)} m; ey = {n(h['ey'], 3)} m",
+        f"B' = {n(h['B'])} m; L' = {n(h['L'])} m; A' = {n(h['A'])} m²",
+    ]
+    if h["drenado"]:
+        lineas += [
+            f"φ' = {n(h['phi'], 1)}°; c' = {n(h['c'], 1)} kPa; q' = {n(h['q'], 1)} kPa; γ' = {n(h['g_ef'], 2)} kN/m³",
+            f"Nq = {n(h['Nq'])}; Nc = {n(h['Nc'])}; Nγ = {n(h['Ng'])}",
+            f"sq = {n(h['sq'], 3)}; sc = {n(h['sc'], 3)}; sγ = {n(h['sg'], 3)}; "
+            f"iq = {n(h['iq'], 3)}; ic = {n(h['ic'], 3)}; iγ = {n(h['ig'], 3)}",
+            f"Rk/A' = c'·Nc·sc·ic + q'·Nq·sq·iq + 0,5·γ'·B'·Nγ·sγ·iγ = {n(h['r'], 1)} kPa",
+        ]
+    else:
+        lineas += [f"cu = {n(h['cu'], 1)} kPa; q = {n(h['q'], 1)} kPa; sc = {n(h['sc'], 3)}; ic = {n(h['ic'], 3)}",
+                   f"Rk/A' = (π + 2)·cu·sc·ic + q = {n(h['r'], 1)} kPa"]
+    lineas.append(f"Rd = Rk/γR;v = {n(h['R'], 1)}/{n(g.gamma_Rv)} = {n(h['R'] / g.gamma_Rv, 1)} kN; "
+                  f"aprovechamiento Vd/Rd = {n(h['u'])}")
+    return [_p("Desarrollo del hundimiento (combinación crítica)", _H2)] + [_p(t) for t in lineas]
+
+
+def _zapata(r: Resultado) -> list:
+    z, g = r.zapata, r.zapata.coeficientes
+    est = ParagraphStyle("e", parent=_H2, textColor=COLOR[r.estado], fontSize=12)
+    s: list = [_p(f"Zapata {z.nombre}", _H1), _p(f"Resultado: {r.estado}", est), _croquis(r), Spacer(1, 4)]
+    s += [_p(t) for t in (
+        f"Pilar {n(z.pilar_x)} × {n(z.pilar_y)} m. Hormigón fck = {n(z.fck, 0)} MPa, acero fyk = {n(z.fyk, 0)} MPa, "
+        f"recubrimiento {n(z.recubrimiento, 0)} mm.",
+        f"Peso de zapata y relleno: {n(peso(z), 1)} kN. Subpresión en la base: {n(subpresion(z), 1)} kPa.",
+        f"DA-2: γG = {n(g.gamma_G)}/{n(g.gamma_G_fav)}; γQ = {n(g.gamma_Q)}; γR;v = {n(g.gamma_Rv)}; γR;h = {n(g.gamma_Rh)}; "
+        f"γc = {n(g.gamma_c)}; γs = {n(g.gamma_s)}. EQU: {n(g.equ_G_dst)}/{n(g.equ_G_stb)}/{n(g.equ_Q_dst)}.")]
+    s.append(_p("Terreno", _H2))
+    s.append(_tabla(["Estrato", "Espesor (m)", "γ (kN/m³)", "γsat", "φ' (°)", "c' (kPa)", "cu (kPa)", "E (MPa)"],
+                    [[e.nombre, n(e.espesor), n(e.gamma, 1), n(e.gamma_sat, 1), n(e.phi, 1), n(e.c, 1), n(e.cu, 1), n(e.E, 1)]
+                     for e in z.estratos], [38, 20, 20, 18, 18, 20, 20, 20]))
+    s.append(_p(f"Nivel freático: {'no hay' if z.nivel_freatico is None else n(z.nivel_freatico) + ' m'}. "
+                f"Tensión admisible del estudio: {'no se da' if z.q_adm is None else n(z.q_adm, 0) + ' kPa (bruta)'}."))
+    s.append(_p("Esfuerzos en la base del pilar", _H2))
+    filas = [[a.nombre, a.tipo, "/".join(n(p, 1) for p in a.psis) if a.tipo == "Q" else "-", a.grupo or "-",
+              n(a.N, 1), n(a.Mx, 1), n(a.My, 1), n(a.Vx, 1), n(a.Vy, 1)] for a in z.acciones] or [
+        [c.nombre, c.tipo, "-", "-", n(c.N, 1), n(c.Mx, 1), n(c.My, 1), n(c.Vx, 1), n(c.Vy, 1)] for c in z.combinaciones]
+    s.append(_tabla(["Nombre", "Tipo", "ψ0/ψ1/ψ2", "Grupo", "N (kN)", "Mx (kN·m)", "My (kN·m)", "Vx (kN)", "Vy (kN)"],
+                    filas, [34, 16, 22, 18, 18, 18, 18, 15, 15]))
+    s.append(_p(f"Comprobaciones ({r.n_combinaciones} combinaciones)", _H2))
+    filas = []
+    for c in r.comprobaciones:
+        dec = 3 if c.unidad == "m" else 1
+        ed_rd = "-" if c.Ed is None else f"{n(c.Ed, dec)}" + (f" / {n(c.Rd, dec)}" if c.Rd is not None else "") + f" {c.unidad}"
+        u = "-" if c.aprovechamiento is None else (">10" if c.aprovechamiento > 10 else n(c.aprovechamiento))
+        color = COLOR[c.estado.value].hexval()[2:]
+        filas.append([Paragraph(f"<b>{_x(c.nombre)}</b><br/>{_x(c.norma)}", _C), ed_rd, u,
+                      Paragraph(f'<font color="#{color}"><b>{c.estado.value}</b></font>', _C),
+                      ". ".join(t for t in (c.combinacion, c.detalle) if t)])
+    s.append(_tabla(["Comprobación", "Ed / Rd", "Aprov.", "Estado", "Combinación y detalle"], filas, [46, 34, 13, 23, 58]))
+    s.append(KeepTogether([_p("Armado", _H2), _tabla(
+        ["Barras según", "Cara", "Armado", "As (cm²)", "As necesaria (cm²)", "Canto útil (m)"],
+        [[a.direccion, a.cara, a.texto, n(a.As / 100), n(a.As_nec / 100), n(a.d, 3)] for a in r.armados],
+        [24, 22, 52, 22, 32, 22])] if r.armados else [_p("Sin armado: no hay equilibrio de presiones.")]))
+    s += _desarrollo(z)
+    if r.avisos:
+        s.append(_p("Avisos", _H2))
+        s += [_p("• " + a) for a in r.avisos]
+    return s
+
+
+HIPOTESIS = (
+    "Zapata rígida con pilar centrado; presiones lineales sin tracciones, también con despegue biaxial.",
+    "Hundimiento por EN 1997-1 Anexo D, sin factores de profundidad, con terreno y base horizontales.",
+    "No se cuentan el empuje pasivo ni la cohesión efectiva frente al deslizamiento.",
+    "El asiento es elástico: no incluye consolidación, fluencia ni la influencia de zapatas vecinas.",
+    "No se comprueban sismo, estabilidad global, zapatas de medianería o esquina, ni la unión pilar-zapata (esperas).",
+)
+
+
+def memoria_pdf(resultados: Union[Resultado, Iterable[Resultado]], proyecto: str = "", autor: str = "") -> bytes:
+    """Devuelve el PDF. Acepta una zapata o una lista."""
+    rs = [resultados] if isinstance(resultados, Resultado) else list(resultados)
+    if not rs:
+        raise ValueError("no hay zapatas que incluir en la memoria")
+    s: list = []
+    for i, r in enumerate(rs):
+        if i:
+            s.append(PageBreak())
+        s += _zapata(r)
+    s.append(KeepTogether([_p("Hipótesis y límites", _H2), *[_p("• " + t) for t in HIPOTESIS]]))
+    pie = " | ".join(t for t in (proyecto, autor, date.today().strftime("%d/%m/%Y")) if t)
+
+    def marco(c, doc):
+        c.setFont("Helvetica", 7.5)
+        c.setFillColor(colors.grey)
+        c.drawString(18 * mm, 10 * mm, pie)
+        c.drawRightString(192 * mm, 10 * mm, f"Página {doc.page}")
+
+    b = io.BytesIO()
+    SimpleDocTemplate(b, pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=15 * mm, bottomMargin=17 * mm,
+                      title=f"Memoria de cimentación {proyecto}".strip(), author=autor).build(s, onFirstPage=marco, onLaterPages=marco)
+    return b.getvalue()

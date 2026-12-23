@@ -23,6 +23,29 @@ pip install git+https://github.com/jmurgass99/foundationcalc.git
 
 Extras opcionales: `numeric` (numpy, scipy, pandas) y `plot` (matplotlib, plotly).
 
+## Uso diario: zapatas aisladas
+
+Calcula zapatas según EN 1997-1 (DA-2, Anejo Nacional español) y EN 1992-1-1: combina las acciones, comprueba terreno y
+hormigón, elige dimensiones y armado, y escribe la memoria en PDF.
+
+Página web local:
+
+```bash
+pip install "foundationcalc[dashboard] @ git+https://github.com/jmurgass99/foundationcalc.git"
+foundationcalc-dashboard
+```
+
+Sin navegador, con todos los pilares en un CSV (separado por «;», con coma decimal):
+
+```bash
+foundationcalc-zapatas proyecto.json --csv pilares.csv --plantilla   # crea los dos ficheros de ejemplo
+foundationcalc-zapatas proyecto.json --csv pilares.csv --pdf memoria.pdf --salida zapatas.csv
+```
+
+El resultado es CUMPLE, NO CUMPLE o INCOMPLETO. Es INCOMPLETO cuando falta un dato (por ejemplo, el módulo E para el
+asiento): esa comprobación no se da por buena. Supone pilar centrado y situación persistente; el resto de hipótesis va al
+final de cada memoria y en [docs/LIMITACIONES.md](docs/LIMITACIONES.md).
+
 ## Ejemplo
 
 Comprobación sísmica de una zapata de 4 × 4 × 0,8 m a 1,2 m de profundidad sobre arena (φ = 34°), con N = 990 kN, H = 100 kN y M = 200 kN·m:

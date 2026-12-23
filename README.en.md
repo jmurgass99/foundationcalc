@@ -23,6 +23,12 @@ pip install git+https://github.com/jmurgass99/foundationcalc.git
 
 Optional extras: `numeric` (numpy, scipy, pandas) and `plot` (matplotlib, plotly).
 
+## Isolated footings, start to finish
+
+`foundationcalc-dashboard` (extra `dashboard`) and `foundationcalc-zapatas project.json --csv columns.csv --pdf report.pdf`
+combine the actions, check ground and concrete to EN 1997-1 (DA-2, Spanish National Annex) and EN 1992-1-1, choose size and
+reinforcement, and write a PDF report. Interface and report are in Spanish.
+
 ## Example
 
 Seismic check of a 4 × 4 × 0.8 m footing at 1.2 m depth on sand (φ = 34°), with N = 990 kN, H = 100 kN and M = 200 kN·m:

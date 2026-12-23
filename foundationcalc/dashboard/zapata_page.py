@@ -1,0 +1,194 @@
+"""Página web de zapatas aisladas: una zapata o un lote de pilares desde CSV."""
+
+from __future__ import annotations
+
+import pandas as pd
+import streamlit as st
+from pydantic import ValidationError
+
+from foundationcalc.zapatas import PSI, Coeficientes, Resultado, Zapata, comprobar, dimensionar, memoria_pdf
+from foundationcalc.zapatas.__main__ import _ejemplo
+from foundationcalc.zapatas.entrada import PLANTILLA_CSV, calcular_lote, tabla_a_csv, tabla_lote
+
+_COLS_ACC = ["nombre", "tipo", "categoria", "grupo", "N", "Mx", "My", "Vx", "Vy"]
+_COLS_EST = ["nombre", "espesor", "gamma", "gamma_sat", "phi", "c", "cu", "E"]
+_ESFUERZOS = ("N", "Mx", "My", "Vx", "Vy")
+
+
+def _error(err: Exception) -> str:
+    if isinstance(err, ValidationError):
+        return "; ".join(
+            f"{'.'.join(str(x) for x in e['loc']) or 'datos'}: {e['msg'].removeprefix('Value error, ')}" for e in err.errors())
+    return str(err)
+
+
+def _filas(df: pd.DataFrame) -> list[dict]:
+    """Filas no vacías del editor, sin las celdas en blanco."""
+    out = []
+    for f in df.to_dict("records"):
+        f = {k: v for k, v in f.items() if not (v is None or v == "" or pd.isna(v))}
+        if f:
+            out.append(f)
+    return out
+
+
+def _datos(base: Zapata, v: int) -> dict:
+    """Formulario. Devuelve los campos de ``Zapata``; ``v`` cambia al abrir otro proyecto y reinicia los controles."""
+    def num(sitio, etiqueta, valor, paso=0.05, minimo=0.0, **kw):
+        return sitio.number_input(etiqueta, value=None if valor is None else float(valor), step=paso, min_value=minimo,
+                                  key=f"{etiqueta}{v}", **kw)
+
+    d: dict = {}
+    c = st.columns(4)
+    d["nombre"] = c[0].text_input("Nombre", base.nombre, key=f"nombre{v}")
+    d["pilar_x"] = num(c[1], "Pilar, lado X (m)", base.pilar_x)
+    d["pilar_y"] = num(c[2], "Pilar, lado Y (m)", base.pilar_y)
+    d["D"] = num(c[3], "Profundidad de apoyo D (m)", base.D, 0.1)
+    c = st.columns(4)
+    d["Lx"] = num(c[0], "Lx (m)", base.Lx, 0.1, help="Al dimensionar solo se conserva la proporción Lx/Ly")
+    d["Ly"] = num(c[1], "Ly (m)", base.Ly, 0.1)
+    d["h"] = num(c[2], "Canto h (m)", base.h)
+    d["nivel_freatico"] = num(c[3], "Nivel freático (m, vacío si no hay)", base.nivel_freatico, 0.1)
+
+    st.markdown("**Esfuerzos característicos en la base del pilar** (kN, kN·m; N positivo comprime)")
+    acc = pd.DataFrame([a.model_dump(include=set(_COLS_ACC)) for a in base.acciones], columns=_COLS_ACC)
+    acc = acc.astype({k: float for k in _ESFUERZOS} | {k: object for k in _COLS_ACC[:4]})
+    numero = st.column_config.NumberColumn
+    acc = st.data_editor(acc, num_rows="dynamic", width="stretch", key=f"acc{v}", column_config={
+        "tipo": st.column_config.SelectboxColumn(options=["G", "Q"], required=True),
+        "categoria": st.column_config.SelectboxColumn("categoría (ψ)", options=list(PSI)),
+        "grupo": st.column_config.TextColumn(help="Las variables del mismo grupo no actúan a la vez (viento +X, viento -X…)")})
+    if base.combinaciones:
+        st.info("El proyecto trae combinaciones ya mayoradas. Se usan esas mientras la tabla de acciones esté vacía.")
+    st.markdown("**Terreno**, de arriba abajo (kN/m³, grados, kPa; E en MPa). Lo que dejes vacío no se comprueba.")
+    est = pd.DataFrame([e.model_dump() for e in base.estratos], columns=_COLS_EST)
+    est = est.astype({k: float for k in _COLS_EST[1:]})
+    est = st.data_editor(est, num_rows="dynamic", width="stretch", key=f"est{v}", column_config={
+        "gamma": numero("γ"), "gamma_sat": numero("γ sat"), "phi": numero("φ'"), "c": numero("c'"),
+        "espesor": numero("espesor (m)"), "E": numero("E (MPa)")})
+    d["estratos"] = _filas(est)
+    d["acciones"] = [{**f} for f in _filas(acc)]
+    d["combinaciones"] = [] if d["acciones"] else [x.model_dump() for x in base.combinaciones]
+    psi = {a.nombre: a.psi for a in base.acciones if a.psi is not None}
+    for f in d["acciones"]:
+        if f.get("nombre") in psi:
+            f["psi"] = psi[f["nombre"]]
+
+    with st.expander("Materiales, límites y coeficientes parciales"):
+        c = st.columns(4)
+        d["fck"] = num(c[0], "fck (MPa)", base.fck, 5.0)
+        d["fyk"] = num(c[1], "fyk (MPa)", base.fyk, 100.0)
+        d["recubrimiento"] = num(c[2], "Recubrimiento (mm)", base.recubrimiento, 5.0, help="70 mm si se hormigona contra el terreno")
+        d["gamma_relleno"] = num(c[3], "γ relleno (kN/m³)", base.gamma_relleno, 0.5)
+        c = st.columns(4)
+        d["asiento_limite"] = num(c[0], "Asiento límite (mm)", base.asiento_limite, 5.0)
+        d["wk_max"] = c[1].selectbox("Fisura wk (mm)", [0.2, 0.3, 0.4], [0.2, 0.3, 0.4].index(base.wk_max), key=f"wk{v}")
+        d["q_adm"] = num(c[2], "Tensión admisible bruta (kPa)", base.q_adm, 10.0,
+                         help="Solo si el estudio geotécnico la da; se comprueba en ELS además del hundimiento")
+        d["hormigonada_in_situ"] = c[3].checkbox("Hormigonada in situ (δ = φ')", base.hormigonada_in_situ, key=f"insitu{v}")
+        g = base.coeficientes.model_dump()
+        etiquetas = {"gamma_G": "γG", "gamma_G_fav": "γG favorable", "gamma_Q": "γQ", "gamma_Rv": "γR;v hundimiento",
+                     "gamma_Rh": "γR;h deslizamiento", "equ_G_dst": "EQU γG,dst", "equ_G_stb": "EQU γG,stb",
+                     "equ_Q_dst": "EQU γQ,dst", "gamma_c": "γc", "gamma_s": "γs", "alpha_cc": "αcc"}
+        c = st.columns(4)
+        d["coeficientes"] = {k: num(c[i % 4], t, g[k]) for i, (k, t) in enumerate(etiquetas.items())}
+        st.caption("Por defecto, Anejo Nacional español para edificación. En otras obras, γR;v = 1,85.")
+        if g != Coeficientes().model_dump():
+            st.caption("Este proyecto usa coeficientes distintos de los que vienen por defecto.")
+    d["gamma_hormigon"] = base.gamma_hormigon
+    for k in ("armado_x", "armado_y"):
+        a = getattr(base, k)
+        d[k] = a.model_dump() if a else None
+    return d
+
+
+def _mostrar(r: Resultado) -> None:
+    z = r.zapata
+    {"CUMPLE": st.success, "NO CUMPLE": st.error, "INCOMPLETO": st.warning}[r.estado](
+        f"**{r.estado}** · {z.Lx:g} × {z.Ly:g} × {z.h:g} m · "
+        + " · ".join(f"{a.direccion} {a.cara}: {a.texto}" for a in r.armados))
+    icono = {"CUMPLE": "✅", "NO CUMPLE": "❌", "NO COMPROBADO": "⚠️"}
+    st.dataframe(pd.DataFrame([{
+        "": icono[c.estado.value], "Comprobación": c.nombre, "Aprov.": c.aprovechamiento, "Ed": c.Ed, "Rd": c.Rd,
+        "Unidad": c.unidad, "Combinación": c.combinacion, "Detalle": c.detalle, "Norma": c.norma} for c in r.comprobaciones]),
+        hide_index=True, width="stretch", height=38 * (len(r.comprobaciones) + 1), column_config={
+            "Aprov.": st.column_config.ProgressColumn(format="%.2f", min_value=0, max_value=1),
+            "Ed": st.column_config.NumberColumn(format="%.2f"), "Rd": st.column_config.NumberColumn(format="%.2f")})
+    for a in r.avisos:
+        st.warning(a)
+
+
+def _una(base: Zapata, v: int) -> None:
+    d = _datos(base, v)
+    c = st.columns([1, 1, 3])
+    dim = c[0].button("Dimensionar", type="primary", width="stretch")
+    com = c[1].button("Comprobar", width="stretch")
+    try:
+        z = Zapata.model_validate(d)
+    except ValidationError as err:
+        st.error(_error(err))
+        return
+    st.session_state["zapata_actual"] = z
+    if dim or com:
+        st.session_state.pop("zapata_res", None)
+        try:
+            st.session_state["zapata_res"] = (z, dimensionar(z) if dim else comprobar(z))
+        except ValueError as err:
+            st.error(_error(err))
+    guardado = st.session_state.get("zapata_res")
+    if guardado and guardado[0] == z:
+        r = guardado[1]
+        _mostrar(r)
+        st.download_button("Descargar memoria (PDF)", memoria_pdf(r), f"{z.nombre}.pdf", "application/pdf")
+        st.download_button("Guardar esta solución (JSON)", r.zapata.model_dump_json(indent=2, exclude_none=True),
+                           f"{z.nombre}.json", "application/json")
+    elif guardado:
+        st.info("Has cambiado los datos: vuelve a calcular.")
+
+
+def _lote() -> None:
+    base = st.session_state.get("zapata_actual")
+    if base is None:
+        st.error("Corrige antes los datos de la pestaña «Una zapata»: el lote usa su terreno, materiales y coeficientes.")
+        return
+    st.write("Sube los esfuerzos de todos los pilares. El terreno, los materiales, D y los coeficientes salen de la otra pestaña.")
+    st.download_button("Plantilla CSV", "\ufeff" + PLANTILLA_CSV, "pilares.csv", "text/csv")
+    f = st.file_uploader("CSV de pilares", type=["csv", "txt"])
+    if f is None:
+        return
+    crudo = f.getvalue()
+    try:
+        texto = crudo.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        texto = crudo.decode("cp1252")
+    try:
+        filas = calcular_lote(base, texto)
+    except ValueError as err:
+        st.error(_error(err))
+        return
+    tabla = tabla_lote(filas)
+    st.dataframe(pd.DataFrame(tabla), hide_index=True, width="stretch")
+    st.download_button("Descargar tabla (CSV)", tabla_a_csv(tabla), "zapatas.csv", "text/csv")
+    rs = [x.resultado for x in filas if x.resultado]
+    if rs:
+        st.download_button("Descargar memoria de todas (PDF)", memoria_pdf(rs), "zapatas.pdf", "application/pdf")
+
+
+def pagina() -> None:
+    st.header("Zapata aislada")
+    st.caption("EN 1997-1 DA-2 con Anejo Nacional español y EN 1992-1-1. Pilar centrado, situación persistente (sin sismo).")
+    f = st.file_uploader("Abrir proyecto (JSON)", type="json")
+    if f is not None and st.session_state.get("zapata_fichero") != f.file_id:
+        try:
+            st.session_state["zapata_base"] = Zapata.model_validate_json(f.getvalue())
+            st.session_state["zapata_version"] = st.session_state.get("zapata_version", 0) + 1
+        except ValidationError as err:
+            st.error(_error(err))
+        st.session_state["zapata_fichero"] = f.file_id
+    st.session_state.setdefault("zapata_base", _ejemplo())
+    una, lote = st.tabs(["Una zapata", "Lote de pilares (CSV)"])
+    st.session_state.pop("zapata_actual", None)
+    with una:
+        _una(st.session_state["zapata_base"], st.session_state.get("zapata_version", 0))
+    with lote:
+        _lote()

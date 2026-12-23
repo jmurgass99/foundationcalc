@@ -2,7 +2,18 @@
 
 ## Sin publicar
 
+### Añadido
+
+- **Zapata aislada completa (`foundationcalc.zapatas`)**, EN 1997-1 DA-2 con Anejo Nacional español y EN 1992-1-1:
+  combinaciones EN 1990, vuelco, excentricidad, hundimiento, deslizamiento, asiento, flexión, cuantía mínima, cortante,
+  punzonamiento, anclaje y fisuración; dimensionado, lotes desde CSV, memoria PDF, página web y orden `foundationcalc-zapatas`.
+
 ### Corregido
+
+- **Instalación**: `pip install foundationcalc` no se podía importar porque numpy no figuraba como dependencia.
+- **Despegue biaxial** en `services.footings` y `analysis.base_pressure`: usaban Navier fuera del núcleo y subestimaban q_max
+  (4·N/A en vez de 6·N/A con e = L/4 en los dos ejes). Ahora se resuelve el contacto sin tracciones.
+- **handcalcs 2** eliminó el decorador que usa `memos.zapata_ec7`: se limita a `<2` y la memoria funciona también sin él.
 
 - **Punzonamiento con momento (EN 1992-1-1 §6.4.4(2), Ec. 6.51).** `punching_shear_check` no admitía momento y usaba el
   β de posición (1,15 en pilar interior); la cadena `foundation_chain_from_etabs` y la página de escritorio conocían la

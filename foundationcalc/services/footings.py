@@ -67,9 +67,8 @@ def _compute_pressures(inp: IsolatedFootingInput) -> tuple[dict, list[str]]:
       compresión, así que ``q_min`` es físicamente válido.
     - Fuera del núcleo con excentricidad uniaxial: despegue (lift-off). El bloque
       de presión es triangular: ``q_max = 2N/(3·B·(L/2 − e))``, ``q_min = 0``.
-    - Fuera del núcleo biaxial: sin solución cerrada (problema sin tensión
-      iterativo); se reporta ``q_max`` elástico con ``q_min`` recortado a 0 y una
-      nota de advertencia para redimensionar.
+    - Fuera del núcleo biaxial: sin solución cerrada; el problema sin tracciones
+      se resuelve por iteración (``zapatas.presiones.resolver``).
     """
     Ag = inp.L_x * inp.L_y
     N = inp.N
@@ -100,12 +99,17 @@ def _compute_pressures(inp: IsolatedFootingInput) -> tuple[dict, list[str]]:
         notes.append("Despegue uniaxial (e_y > L_y/6): bloque triangular de "
                      "presión, q_min = 0.")
     else:
-        # biaxial fuera del núcleo: aproximación conservadora + advertencia
-        q_max = q_avg * (1 + 6 * ax / inp.L_x + 6 * ay / inp.L_y)
+        # biaxial fuera del núcleo: contacto unilateral. Navier recortado a cero,
+        # que es lo que se usaba, no reparte la tracción eliminada y queda del
+        # lado inseguro (e = L/4 en los dos ejes: 4·N/A en vez de 6·N/A).
+        from ..zapatas.presiones import resolver
         q_min, contact = 0.0, "partial-biaxial"
-        notes.append("Carga biaxial fuera del núcleo (despegue en esquina): el "
-                     "modelo elástico no es válido; q_max es aproximado. "
-                     "Redimensionar la zapata o usar análisis sin tensión.")
+        if ax >= inp.L_x / 2 or ay >= inp.L_y / 2:
+            q_max = float("inf")
+        else:
+            q_max = resolver(N, ax, ay, inp.L_x, inp.L_y).q_max
+        notes.append("Carga biaxial fuera del núcleo (despegue en esquina): "
+                     "presiones resueltas sin tracciones.")
     if not (q_max < float("inf")):
         notes.append("Excentricidad ≥ L/2: resultante fuera de la base "
                      "(vuelco); presión no acotada.")

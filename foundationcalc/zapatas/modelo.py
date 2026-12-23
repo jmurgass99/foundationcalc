@@ -1,0 +1,234 @@
+"""Datos de entrada y resultados de la zapata aislada (EN 1997-1 / EN 1992-1-1, España).
+
+Unidades: m, kN, kN·m, kPa, kN/m³; E en MPa; resistencias de hormigón y acero en
+MPa; diámetros, separaciones y recubrimiento en mm.
+
+Convenio de signos (el mismo de ``analysis.base_pressure``): N positivo comprime
+la zapata; un My positivo y un Vx positivo desplazan la resultante hacia +X; un
+Mx positivo y un Vy positivo, hacia +Y. Los esfuerzos se dan en la base del
+pilar, es decir, en la cara superior de la zapata.
+"""
+
+from __future__ import annotations
+
+from enum import Enum
+from typing import Literal, Optional
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+# ψ0, ψ1, ψ2 — EN 1990 Tabla A1.1 (edificación). Editables acción a acción.
+PSI: dict[str, tuple[float, float, float]] = {
+    "residencial": (0.7, 0.5, 0.3),
+    "oficinas": (0.7, 0.5, 0.3),
+    "publica_concurrencia": (0.7, 0.7, 0.6),
+    "comercial": (0.7, 0.7, 0.6),
+    "almacen": (1.0, 0.9, 0.8),
+    "trafico_ligero": (0.7, 0.7, 0.6),
+    "cubierta": (0.0, 0.0, 0.0),
+    "nieve": (0.5, 0.2, 0.0),
+    "nieve_altitud": (0.7, 0.5, 0.2),
+    "viento": (0.6, 0.2, 0.0),
+    "temperatura": (0.6, 0.5, 0.0),
+}
+
+
+class _Base(BaseModel):
+    # Un nombre de campo mal escrito en el JSON debe dar error, no usar el valor por defecto en silencio.
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+
+class Coeficientes(_Base):
+    """Coeficientes parciales. Por defecto, DA-2 con el Anejo Nacional español (edificación)."""
+
+    gamma_G: float = Field(1.35, ge=1)
+    gamma_G_fav: float = Field(1.00, gt=0, le=1)
+    gamma_Q: float = Field(1.50, ge=1)
+    gamma_Rv: float = Field(2.15, ge=1, description="Hundimiento, AN/UNE-EN 1997-1 Tabla A.5 (2,15 edificación; 1,85 otras)")
+    gamma_Rh: float = Field(1.10, ge=1, description="Deslizamiento, AN/UNE-EN 1997-1 Tabla A.5")
+    equ_G_dst: float = Field(1.10, ge=1)
+    equ_G_stb: float = Field(0.90, gt=0, le=1)
+    equ_Q_dst: float = Field(1.50, ge=1)
+    gamma_c: float = Field(1.50, ge=1)
+    gamma_s: float = Field(1.15, ge=1)
+    alpha_cc: float = Field(1.00, gt=0, le=1)
+
+    @classmethod
+    def espana(cls, uso: Literal["edificacion", "otras"] = "edificacion") -> "Coeficientes":
+        return cls(gamma_Rv=2.15 if uso == "edificacion" else 1.85)
+
+    @classmethod
+    def recomendados_ec7(cls) -> "Coeficientes":
+        """Valores recomendados de EN 1997-1 Anexo A para DA-2 (γR;v = 1,40)."""
+        return cls(gamma_Rv=1.40)
+
+
+class Esfuerzos(_Base):
+    N: float = 0.0
+    Mx: float = 0.0
+    My: float = 0.0
+    Vx: float = 0.0
+    Vy: float = 0.0
+
+
+class Accion(Esfuerzos):
+    """Esfuerzos característicos de una hipótesis simple en la base del pilar."""
+
+    nombre: str
+    tipo: Literal["G", "Q"]
+    categoria: Optional[str] = Field(None, description="Clave de PSI; obligatoria en acciones variables sin psi propio")
+    psi: Optional[tuple[float, float, float]] = None
+    grupo: Optional[str] = Field(
+        None, description="Las variables del mismo grupo son incompatibles entre sí (p. ej. viento +X y viento -X)")
+
+    @model_validator(mode="after")
+    def _psi_definido(self):
+        if self.tipo == "Q" and self.psi is None and self.categoria not in PSI:
+            raise ValueError(f"acción «{self.nombre}»: categoría {self.categoria!r} no válida. Usa una de {', '.join(PSI)}.")
+        return self
+
+    @property
+    def psis(self) -> tuple[float, float, float]:
+        return self.psi if self.psi is not None else PSI[self.categoria]
+
+
+class CombinacionDirecta(Esfuerzos):
+    """Combinación ya mayorada que viene del programa de estructuras.
+
+    ``tipo``: ELU (persistente), EQU, ELS-car (característica) o ELS-cp
+    (cuasipermanente). El peso propio y el relleno los añade el programa.
+    """
+
+    nombre: str
+    tipo: Literal["ELU", "EQU", "ELS-car", "ELS-cp"]
+
+
+class Estrato(_Base):
+    """Estrato con valores característicos. Lo que se deja vacío no se inventa: su comprobación queda sin hacer."""
+
+    nombre: str = "Terreno"
+    espesor: float = Field(..., gt=0)
+    gamma: float = Field(..., gt=0, description="Peso específico aparente")
+    gamma_sat: Optional[float] = Field(None, gt=9.81)
+    phi: Optional[float] = Field(None, gt=0, lt=50, description="φ' (grados)")
+    c: float = Field(0.0, ge=0, description="c' (kPa)")
+    cu: Optional[float] = Field(None, gt=0, description="cu (kPa); si se da, se comprueba además a corto plazo")
+    E: Optional[float] = Field(None, gt=0, description="Módulo de deformación (MPa)")
+
+
+class Armado(_Base):
+    diametro: float = Field(..., gt=0)
+    separacion: float = Field(..., gt=0)
+
+
+class Zapata(_Base):
+    """Zapata aislada rectangular con pilar centrado."""
+
+    nombre: str = "Z1"
+    Lx: float = Field(..., gt=0)
+    Ly: float = Field(..., gt=0)
+    h: float = Field(..., gt=0.2)
+    D: float = Field(..., gt=0, description="Profundidad del plano de apoyo")
+    pilar_x: float = Field(..., gt=0)
+    pilar_y: float = Field(..., gt=0)
+    fck: float = Field(25.0, ge=12, le=50)
+    fyk: float = Field(500.0, ge=400, le=600)
+    recubrimiento: float = Field(50.0, ge=20, description="Recubrimiento (mm); 70 si se hormigona contra el terreno")
+    gamma_hormigon: float = Field(25.0, gt=0)
+    gamma_relleno: float = Field(18.0, ge=0)
+    estratos: list[Estrato] = Field(..., min_length=1)
+    nivel_freatico: Optional[float] = Field(None, ge=0, description="Profundidad desde la superficie")
+    q_adm: Optional[float] = Field(
+        None, gt=0, description="Tensión admisible BRUTA del estudio geotécnico (kPa), para cuando no hay φ', c' o cu")
+    acciones: list[Accion] = Field(default_factory=list)
+    combinaciones: list[CombinacionDirecta] = Field(default_factory=list)
+    hormigonada_in_situ: bool = Field(True, description="True: δ = φ'. False (prefabricada lisa): δ = 2/3 φ'")
+    asiento_limite: float = Field(25.0, gt=0, description="mm")
+    wk_max: Literal[0.2, 0.3, 0.4] = 0.3
+    armado_x: Optional[Armado] = Field(None, description="Barras paralelas a X; vacío = lo elige el programa")
+    armado_y: Optional[Armado] = None
+    coeficientes: Coeficientes = Field(default_factory=Coeficientes)
+
+    @model_validator(mode="after")
+    def _coherencia(self):
+        if self.pilar_x >= self.Lx or self.pilar_y >= self.Ly:
+            raise ValueError("el pilar no cabe en la zapata")
+        if bool(self.acciones) == bool(self.combinaciones):
+            raise ValueError("da acciones características o combinaciones ya mayoradas: una de las dos, no ambas")
+        if self.acciones and not any(a.tipo == "G" for a in self.acciones):
+            raise ValueError("falta la acción permanente (tipo G)")
+        nombres = [a.nombre for a in self.acciones]
+        if len(set(nombres)) != len(nombres):
+            raise ValueError("hay acciones con el nombre repetido")
+        if self.combinaciones and not any(c.tipo == "ELU" for c in self.combinaciones):
+            raise ValueError("falta al menos una combinación de tipo ELU")
+        if self.nivel_freatico is not None:
+            z = 0.0
+            for e in self.estratos:
+                z += e.espesor
+                if z > self.nivel_freatico and e.gamma_sat is None:
+                    raise ValueError(f"estrato «{e.nombre}» bajo el nivel freático: falta gamma_sat")
+            if self.estratos[-1].gamma_sat is None:
+                raise ValueError("el último estrato se prolonga bajo el nivel freático: falta su gamma_sat")
+        return self
+
+
+class Estado(str, Enum):
+    CUMPLE = "CUMPLE"
+    NO_CUMPLE = "NO CUMPLE"
+    NO_COMPROBADO = "NO COMPROBADO"
+
+
+class Comprobacion(BaseModel):
+    clave: str
+    nombre: str
+    norma: str
+    estado: Estado
+    Ed: Optional[float] = None
+    Rd: Optional[float] = None
+    unidad: str = ""
+    aprovechamiento: Optional[float] = None
+    combinacion: str = ""
+    detalle: str = ""
+
+
+class ArmadoCalculado(BaseModel):
+    direccion: str
+    cara: str = "inferior"
+    diametro: float
+    separacion: float
+    n_barras: int
+    As: float = Field(..., description="mm² totales")
+    As_nec: float
+    d: float = Field(..., description="m")
+    patilla: bool = False
+
+    @property
+    def texto(self) -> str:
+        return f"{self.n_barras}Ø{self.diametro:.0f} c/{self.separacion:.0f} mm" + (" con patilla" if self.patilla else "")
+
+
+class Resultado(BaseModel):
+    zapata: Zapata
+    comprobaciones: list[Comprobacion]
+    armados: list[ArmadoCalculado]
+    avisos: list[str]
+    n_combinaciones: int
+
+    @property
+    def estado(self) -> str:
+        """«INCOMPLETO» si nada falla pero alguna comprobación no se ha podido hacer: nunca se da por buena."""
+        estados = {c.estado for c in self.comprobaciones}
+        if Estado.NO_CUMPLE in estados:
+            return "NO CUMPLE"
+        return "INCOMPLETO" if Estado.NO_COMPROBADO in estados else "CUMPLE"
+
+    def __getitem__(self, clave: str) -> Comprobacion:
+        for c in self.comprobaciones:
+            if c.clave == clave:
+                return c
+        raise KeyError(clave)
+
+    @property
+    def critica(self) -> Optional[Comprobacion]:
+        con = [c for c in self.comprobaciones if c.aprovechamiento is not None]
+        return max(con, key=lambda c: c.aprovechamiento) if con else None

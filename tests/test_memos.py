@@ -2,7 +2,7 @@
 from __future__ import annotations
 import pytest
 
-handcalcs = pytest.importorskip("handcalcs")
+pytest.importorskip("handcalcs.decorator")  # handcalcs 2 ya no lo tiene
 
 from foundationcalc.memos import footing_ec7_bearing_memo
 

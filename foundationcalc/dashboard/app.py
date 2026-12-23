@@ -3,6 +3,7 @@
 Provides a one-screen interactive UI for each of the main designers
 implemented in the library:
 
+- Isolated footing to EC7/EC2, Spanish National Annex (in Spanish)
 - Retaining wall
 - Basement wall
 - Tower-crane foundation
@@ -376,7 +377,13 @@ def _page_foundation_impedance():
         ])
 
 
+def _page_zapata():
+    from foundationcalc.dashboard.zapata_page import pagina
+    pagina()
+
+
 PAGES = {
+    "Zapata aislada (EC7/EC2)": _page_zapata,
     "Retaining wall": _page_retaining_wall,
     "Basement wall": _page_basement_wall,
     "CPT-to-design": _page_cpt_pipeline,
@@ -396,7 +403,6 @@ def main() -> None:
     st.sidebar.markdown(_BRAND_TAGLINE)
     page = st.sidebar.radio("Module", list(PAGES.keys()))
     st.sidebar.divider()
-    st.sidebar.caption("Tests: 173+  |  Mods: 18 analysis + 8 design")
     PAGES[page]()
 
 
