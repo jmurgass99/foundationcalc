@@ -150,6 +150,12 @@ def _losa(r: ResultadoLosa) -> list:
                          [[i, x.cara, x.direccion, x.texto, f"{n(x.x0, 1)} a {n(x.x1, 1)}", f"{n(x.y0, 1)} a {n(x.y1, 1)}", n(x.As / 100),
                            n(x.As_nec / 100)] for i, x in enumerate(r.refuerzos, 1)], [10, 20, 14, 32, 28, 28, 24, 18]),
                   Spacer(1, 6), _planos_armado(r)]
+        if r.cercos:
+            s += [Spacer(1, 4), _p("Armadura de punzonamiento: ramas verticales ancladas fuera de las mallas, en filas paralelas al contorno del "
+                                   f"pilar. vRd,cs limitada a {n(l.k_max_punz, 1)}·vRd,c."), Spacer(1, 3),
+                  _tabla(["Pilar", "Ramas por fila", "Filas", "Primera a (cm)", "Entre filas (cm)", "Asw por fila (cm²)", "Necesaria", "Hormigón solo desde (m)"],
+                         [[c.pilar, f"{c.ramas}Ø{n(c.diametro, 0)}", c.filas, n(c.s1 * 100, 0), n(c.sr * 100, 0), n(c.Asw / 100), n(c.Asw_nec / 100),
+                           n(c.r_out)] for c in r.cercos], [22, 24, 14, 22, 22, 24, 20, 26])]
     if r.mapas:
         claves = [k for k in MAPAS if k in r.mapas]
         dib = [_mapa(r, k, 82 * mm) for k in claves] + [""] * (len(claves) % 2)

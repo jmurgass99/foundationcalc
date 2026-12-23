@@ -93,6 +93,8 @@ def _datos(b: Losa, v: int) -> dict:
         num(c[0], "Asiento límite (mm)", "asiento_limite", 5.0)
         num(c[1], "Distorsión límite, 1/…", "distorsion_limite", 50.0)
         num(c[2], "Tamaño de elemento (m)", "malla", help="Vacío = automático")
+        d["armadura_punzonamiento"] = c[3].checkbox("Armar a punzonamiento", b.armadura_punzonamiento, key=f"los_punz{v}",
+                                                    help="Dimensiona cercos en los pilares interiores que no cumplan solo con el hormigón")
         for k, cara in enumerate(("inferior", "superior")):
             a = getattr(b, f"base_{cara}")
             q = st.columns(4)
@@ -142,6 +144,10 @@ def _mostrar(r: ResultadoLosa) -> None:
         st.dataframe(pd.DataFrame([{"Nº": i, "Cara": z.cara, "Barras": z.direccion, "Refuerzo": z.texto, "x (m)": f"{z.x0:.1f} a {z.x1:.1f}",
                                     "y (m)": f"{z.y0:.1f} a {z.y1:.1f}", "As total (cm²/m)": round(z.As / 100, 2),
                                     "Necesaria": round(z.As_nec / 100, 2)} for i, z in enumerate(r.refuerzos, 1)]), hide_index=True, width="stretch")
+    if r.cercos:
+        st.markdown("**Armadura de punzonamiento**")
+        st.dataframe(pd.DataFrame([{"Pilar": c.pilar, "Cercos": c.texto, "Asw por fila (cm²)": round(c.Asw / 100, 2),
+                                    "Necesaria": round(c.Asw_nec / 100, 2)} for c in r.cercos]), hide_index=True, width="stretch")
     if r.mapas:
         k = st.selectbox("Mapa", [k for k in MAPAS if k in r.mapas], format_func=MAPAS.get, key="los_mapa")
         fig = _planta(r, k)

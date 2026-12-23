@@ -20,7 +20,8 @@ from ..zapatas import calculo as zc
 from ..zapatas import fisura
 from ..zapatas.combinaciones import _num, origenes, reparto_permanentes, selecciones
 from ..zapatas.modelo import Accion, Armado, CombinacionDirecta, Comprobacion, Estado, Zapata
-from .modelo import Apoyo, Losa, Refuerzo, ResultadoLosa
+from . import armadura
+from .modelo import Apoyo, CercosPunzonamiento, Losa, Refuerzo, ResultadoLosa
 from .placa import Placa, Suelo, flexibilidad
 
 ELEMENTOS_MAX = 2000
@@ -439,6 +440,20 @@ class _Punz:
         return v / (u * self.d), (v / V if V > 0 else math.inf)
 
 
+def _cercos(l: Losa, sec, a: Apoyo, pz: _Punz, vi: dict[int, float], vc: float) -> tuple[Optional[CercosPunzonamiento], str]:
+    if l.h < 0.2 - 1e-9:
+        return None, "necesita al menos 20 cm de canto (EN 1992-1-1 §9.3.2)"
+    caja = (a.x - a.bx / 2, a.x + a.bx / 2, a.y - a.by / 2, a.y + a.by / 2)
+    libre = min([caja[0], l.Lx - caja[1], caja[2], l.Ly - caja[3]]
+                + [math.hypot(max(abs(a.x - b.x) - (a.bx + b.bx) / 2, 0), max(abs(a.y - b.y) - (a.by + b.by) / 2, 0)) for b in l.apoyos if b is not a])
+    ref, motivo = armadura.dimensionar([(pz.per[i][0], pz.per[i][1], v) for i, v in sorted(vi.items())], pz.d, vc, l.fck, l.fyk, sec.fyd,
+                                       l.k_max_punz, lambda r: 2 * (a.bx + a.by) + 2 * math.pi * r, libre)
+    if ref is None:
+        return None, motivo
+    return CercosPunzonamiento(pilar=a.nombre, diametro=ref.diametro, ramas=ref.ramas, filas=ref.filas, s1=ref.s1, sr=ref.sr,
+                               r_out=ref.r_out, Asw=ref.Asw, Asw_nec=ref.Asw_nec), ""
+
+
 def _hormigon(l: Losa, an: _Analisis, combs: dict[str, list[Comb]]):
     p, sec = an.placa, _Seccion(l)
     Mu = {k: np.zeros(p.ne) for k in CARAS}
@@ -514,6 +529,7 @@ def _hormigon(l: Losa, an: _Analisis, combs: dict[str, list[Comb]]):
                         N, Mx, My = -N, -Mx, -My
                     for i, (r, *_) in enumerate(pz.per):
                         v, b = pz.tension(i, N, Mx, My, sg * neta)
+                        pe.setdefault("vi", {})[i] = max(pe.get("vi", {}).get(i, 0.0), v)
                         if v * r > pe.get("vr", 0.0):   # resistencia ∝ 2d/r: manda el mayor v·r
                             pe.update(vr=v * r, v=v, r=r, b=b, comb=c.nombre, suelo=s.nombre)
                     b0 = max(pz.beta, beta_con_momento(a.bx, a.by, 0.25 * dm, N, Mx_kNm=Mx, My_kNm=My))
@@ -527,7 +543,7 @@ def _hormigon(l: Losa, an: _Analisis, combs: dict[str, list[Comb]]):
     if sin_eq:
         motivo = f"No hay equilibrio con {sin_eq}: la losa se levanta o vuelca."
         return ([zc._sin(k, t, "EN 1992-1-1", motivo) for k, t in (("flexion", "Flexión"), ("cortante", "Cortante"),
-                                                                    ("punzonamiento", "Punzonamiento"))], {}, [], modelos, avisos, {})
+                                                                    ("punzonamiento", "Punzonamiento"))], {}, [], modelos, avisos, {}, [])
     comp, bases, refs, provs = [], {}, [], {}
     for cara in ("inferior", "superior"):
         base, ref, prov = _armar(l, p, sec, cara, Mu, Mcp)
@@ -575,16 +591,26 @@ def _hormigon(l: Losa, an: _Analisis, combs: dict[str, list[Comb]]):
         comp.append(zc._comp("cortante", "Cortante", "EN 1992-1-1 §6.2.2", [
             (cort[0] / VRd, cort[0], VRd, cort[1], f"media en un ancho 2d, a más de 2d de los pilares y d de los muros; {cort[2]}")], "kN/m"))
     vmax = 0.4 * 0.6 * (1 - l.fck / 250) * sec.fcd * 1e3
-    borde = []
+    borde, cercos, sin_cercos = [], [], []
     for sufijo, hacia, cara, datos in (("", "", "inferior", peor), ("_sup", " hacia arriba", "superior", [tira[a.nombre] for a in pilares])):
         filas, filas0 = [], []
         for a, pz, pe in zip(pilares, punz, datos):
             cerca = (np.abs(p.xc - a.x) <= a.bx / 2 + 3 * dm) & (np.abs(p.yc - a.y) <= a.by / 2 + 3 * dm)
             rho = math.sqrt(math.prod(float(provs[cara, e][cerca].mean()) / (dm * 1e6) for e in "xy")) if cerca.any() else 0.0
             if "v" in pe:
-                Rd = vrd(rho) * 2 * dm / pe["r"]
-                filas.append((pe["v"] / Rd, pe["v"], Rd, pe["comb"],
-                              f"pilar «{a.nombre}» ({pz.pos}), a {_n(pe['r'])} m de la cara, β = {_n(pe['b']) if pe['b'] < 100 else '> 100'}; {pe['suelo']}"))
+                Rd, v, donde, con = vrd(rho) * 2 * dm / pe["r"], pe["v"], pe["r"], ""
+                if v > Rd and not sufijo and pz.pos == "interior" and l.armadura_punzonamiento:
+                    cer, motivo = _cercos(l, sec, a, pz, pe["vi"], vrd(rho))
+                    if cer:
+                        cercos.append(cer)
+                        Rds = {i: armadura.resistencia(pz.per[i][0], pz.per[i][1], dm, vrd(rho), cer.Asw, cer.sr, sec.fyd, l.k_max_punz)
+                               for i in pe["vi"]}
+                        i = max(Rds, key=lambda i: pe["vi"][i] / Rds[i])
+                        Rd, v, donde, con = Rds[i], pe["vi"][i], pz.per[i][0], f"con {cer.texto}; "
+                    else:
+                        sin_cercos.append(f"«{a.nombre}» {motivo}")
+                filas.append((v / Rd, v, Rd, pe["comb"],
+                              f"pilar «{a.nombre}» ({pz.pos}), {con}a {_n(donde)} m de la cara, β = {_n(pe['b']) if pe['b'] < 100 else '> 100'}; {pe['suelo']}"))
                 if pz.pos != "interior":
                     borde.append((filas[-1][0], a.nombre))
             if "v0" in pe:
@@ -593,6 +619,14 @@ def _hormigon(l: Losa, an: _Analisis, combs: dict[str, list[Comb]]):
             comp.append(zc._comp("punzonamiento" + sufijo, "Punzonamiento" + hacia, "EN 1992-1-1 §6.4.4(2)", filas, "kPa"))
         if filas0:
             comp.append(zc._comp("biela" + sufijo, "Punzonamiento en la cara del pilar" + hacia, "EN 1992-1-1 §6.4.5(3)", filas0, "kPa"))
+    if not l.armadura_punzonamiento and any(pz.pos == "interior" for pz in punz) and any(
+            c.clave == "punzonamiento" and c.estado is Estado.NO_CUMPLE for c in comp):
+        avisos.append("En los pilares interiores se puede dimensionar armadura de punzonamiento: opción «armadura_punzonamiento».")
+    if sin_cercos:
+        avisos.append("Armadura de punzonamiento no válida: " + "; ".join(sin_cercos) + ".")
+    if cercos:
+        avisos.append("Con cercos a punzonamiento, la norma solo define la resistencia a 2d del pilar; más cerca se cuentan las filas en proporción "
+                      "a la distancia, criterio propio.")
     if any(tira.values()):
         avisos.append("Hay pilares que llegan a traccionarse (" + ", ".join(k for k, v in tira.items() if v) +
                       "): el anclaje de sus esperas en la losa no se comprueba.")
@@ -603,14 +637,14 @@ def _hormigon(l: Losa, an: _Analisis, combs: dict[str, list[Comb]]):
                             + ", ".join(dict.fromkeys(b for _, b in borde)) + "."))
     if any(u > 1 for u, _ in borde):
         avisos.append("En pilares de borde o esquina el punzonamiento lo manda la excentricidad respecto al perímetro. Se arregla con más "
-                      "vuelo de losa, más canto o armadura transversal, que aquí no se dimensiona.")
+                      "vuelo de losa, más canto o armadura transversal, que en estos pilares no se dimensiona.")
     if muros:
         avisos.append("No se comprueba el punzonamiento en extremos y esquinas de muros: " + ", ".join(a.nombre for a in muros) + ".")
     peor_cp = min((m["contacto"] for m in modelos if m["tipo"] == "ELS-cp"), default=1.0)
     if peor_cp < 0.999:
         avisos.append(f"En situación cuasipermanente la losa se despega en un {_n(100 * (1 - peor_cp), 0)} % de su planta.")
     mapas = {f"M_{c[:3]}_{e}": Mu[c, e] for c, e in CARAS}
-    return comp, bases, refs, modelos, avisos, mapas
+    return comp, bases, refs, modelos, avisos, mapas, cercos
 
 
 # -------------------------------------------------------------- asientos
@@ -669,7 +703,7 @@ def comprobar_losa(l: Losa) -> ResultadoLosa:
         comp += [zc._sin(k, t, "EN 1992-1-1", motivo) for k, t in (("flexion", "Flexión"), ("cortante", "Cortante"),
                                                                     ("punzonamiento", "Punzonamiento"))]
     else:
-        c2, bases, refs, modelos, av, mapas = _hormigon(l, an, combs)
+        c2, bases, refs, modelos, av, mapas, r.cercos = _hormigon(l, an, combs)
         comp += c2
         avisos += av
         if mapa is not None:

@@ -108,6 +108,8 @@ class Losa(_Base):
     wk_max: Literal[0.1, 0.2, 0.3, 0.4] = Field(0.3, description="mm; 0,1 en ambientes XS3, XA2 y XA3 (Anejo español)")
     base_inferior: Optional[Armado] = Field(None, description="Malla corrida inferior; vacío = la elige el programa")
     base_superior: Optional[Armado] = None
+    armadura_punzonamiento: bool = Field(False, description="Dimensiona cercos en los pilares interiores que no cumplan a punzonamiento")
+    k_max_punz: float = Field(1.5, ge=1, le=2, description="Límite vRd,cs ≤ kmax·vRd,c (EN 1992-1-1/A1:2014, valor recomendado)")
     malla: Optional[float] = Field(None, gt=0, description="Tamaño de los elementos (m); vacío = automático")
     upl_G_dst: float = Field(1.0, ge=1, description="AN/UNE-EN 1997-1 Tabla A.15")
     upl_G_stb: float = Field(0.9, gt=0, le=1, description="AN/UNE-EN 1997-1 Tabla A.15")
@@ -172,12 +174,31 @@ class Refuerzo(BaseModel):
         return f"Ø{self.diametro:.0f} c/{self.separacion:.0f} mm"
 
 
+class CercosPunzonamiento(BaseModel):
+    """Ramas verticales alrededor de un pilar interior, en filas paralelas a su contorno."""
+
+    pilar: str
+    diametro: float
+    ramas: int = Field(..., description="Por fila")
+    filas: int
+    s1: float = Field(..., description="m, de la cara del pilar a la primera fila")
+    sr: float = Field(..., description="m, entre filas")
+    r_out: float = Field(..., description="m, de la cara al perímetro donde basta el hormigón")
+    Asw: float = Field(..., description="mm² por fila")
+    Asw_nec: float
+
+    @property
+    def texto(self) -> str:
+        return f"{self.filas} filas de {self.ramas}Ø{self.diametro:.0f}, la primera a {self.s1 * 100:.0f} cm y las demás cada {self.sr * 100:.0f} cm"
+
+
 class ResultadoLosa(BaseModel):
     losa: Losa
     comprobaciones: list[Comprobacion]
     base_inferior: Optional[Armado] = None
     base_superior: Optional[Armado] = None
     refuerzos: list[Refuerzo] = Field(default_factory=list)
+    cercos: list[CercosPunzonamiento] = Field(default_factory=list)
     avisos: list[str] = Field(default_factory=list)
     modelos: list[dict] = Field(default_factory=list, description="Presiones y momentos extremos con cada modelo de terreno")
     mapas: dict[str, list[list[float]]] = Field(default_factory=dict, description="Envolventes por elemento [fila y][columna x]")

@@ -22,6 +22,7 @@
 - `talud_frontal` en `zapatas`, `muros` y `losas`: terreno descendente junto a la cimentación. Reduce el hundimiento con factores que
   reproducen los valores publicados por el Ministerio de Transportes o, si son menores, con los del CTE. Entra también en la estabilidad global, para la que hace falta su altura.
 - Estabilidad global de `zapatas` y `losas` junto a un talud (Bishop, DA-3), con la carga de la cimentación en la coronación.
+- `losas`: armadura de punzonamiento en pilares interiores (`armadura_punzonamiento=True`), EN 1992-1-1 §6.4.5.
 - `losas`: `zonas_ks`, rectángulos con otro módulo de balasto.
 - Contraste con ejemplos publicados de zapata, muro, pilotes, encepado y losa (`tests/test_contraste_publicado.py`).
 - `pile_capacity_multi`: código `ES`, con γ = 1,55 y coeficiente de modelo 1,40.
