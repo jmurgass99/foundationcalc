@@ -49,6 +49,8 @@
   15. La patilla solo reduce el anclaje si el recubrimiento pasa de 3Ø.
   16. **Cargas permanentes de distinto origen**: se mayoran por separado (1,35·empuje + 1,00·peso). Campo nuevo `origen`.
   17. ψ2 de la sobrecarga en muros: 0,7 (antes 0,6).
+- **Giro de `muros`, un 25 % corto**: se medía con el asiento del terreno en los bordes; ahora, con la zapata rígida, que da la solución
+  exacta en el semiespacio. **Cambia resultados**: también sube el asiento.
 - **Coeficiente de lo permanente favorable en el hormigón: 0,80** (CTE DB SE Tabla 4.1; antes 1,00). **Cambia resultados.** En el terreno sigue en 1,00,
   el que acompaña a los γR del Anejo de EN 1997-1. Con `gamma_G_fav_hormigon=1.0` se recupera el de EN 1990.
 - **Muro en ménsula: las tierras sobre la puntera pesaban con el γ del relleno del trasdós, del lado inseguro si el relleno pesa más.** Ahora

@@ -165,16 +165,39 @@ def test_estabilidad_global_empeora_con_agua_capa_blanda_y_coeficiente():
 
 
 # ------------------------------------------------------------------- asiento
-def test_asiento_por_integracion_numerica():
-    """Presión uniforme de 150 kPa sin relleno nuevo: Δσz sumando cargas lineales de Flamant."""
+def _semiespacio(presiones):
+    """Muro alto sobre un semiespacio sin peso, para que la suma llegue muy abajo; E = 10 MPa."""
+    m = muro(H=20, relleno_nuevo=False, sobrecarga=0.0, estratos=[Estrato(nombre="E", espesor=1e5, gamma=1e-9, phi=30, E=10)])
+    return m, asientos(m, presiones)
+
+
+def test_giro_de_faja_rigida():
+    """θ = 16·M·(1 - ν²)/(π·E·B²), faja rígida con momento en el semiespacio (Muskhelishvili). Aquí ν = 0, del lado seguro.
+    Medido con el asiento del terreno en los bordes, como antes, salía un 25 % menos."""
+    n, p = 400, 100.0
+    m, (s1, s2, _) = _semiespacio([p * (1 - 2 * (i + 0.5) / n) for i in range(n)])
+    M = p * m.B ** 2 / 6
+    assert (s1 - s2) / m.B == pytest.approx(16 * M / (math.pi * 10 * m.B ** 2), rel=3e-3)
+
+
+def test_asiento_de_faja_rigida():
+    """Flamant integrado hasta la profundidad Z ≫ B, con ln(a/2) como media del logaritmo bajo la faja rígida."""
+    m, (s1, s2, Z) = _semiespacio([100.0] * 20)
+    a = m.B / 2
+    assert s1 == pytest.approx(2 * 100 * m.B / (math.pi * 10) * (math.log(2 * Z / a) - 0.5), rel=3e-3)
+    assert s1 == pytest.approx(s2, rel=1e-9)
+
+
+def test_asiento_con_capas_y_corte_por_integracion_numerica():
+    """Presión uniforme sin relleno nuevo: Δσz sumando cargas lineales de Flamant, con el corte de 0,2·σ'v0."""
     m = muro(relleno_nuevo=False, sobrecarga=0.0)
-    s1, s2, z = asientos(m, [150.0] * 20)
-    neta, n = 150.0 - 20.0 * 1.0, 4000
-    xs = (np.arange(n) + 0.5) * m.B / n
-    dz = 0.05 * m.B
-    zs = np.arange(0.5 * dz, z, dz)
-    s = sum(float((2 * neta * m.B / n * zz ** 3 / (math.pi * (xs ** 2 + zz ** 2) ** 2)).sum()) * dz / 60.0 for zz in zs)
-    assert s1 == pytest.approx(s, rel=1e-3) and s1 == pytest.approx(s2, rel=1e-9)
+    s1, _, z = asientos(m, [150.0] * 20)
+    neta, n, dz, a = 150.0 - 20.0 * 1.0, 4000, 0.05 * m.B, m.B / 2
+    xs, zs = (np.arange(n) + 0.5) * m.B / n - a, np.arange(0.5 * dz, z, dz)
+    total = 0.0
+    for t in np.sin((np.arange(200) + 0.5) / 200 * math.pi - math.pi / 2):          # densidad 1/√(a² - x²)
+        total += sum(float((2 * neta * m.B / n * zz ** 3 / (math.pi * ((xs - a * t) ** 2 + zz ** 2) ** 2)).sum()) for zz in zs) * dz / 60.0
+    assert s1 == pytest.approx(total / 200, rel=2e-3)
     assert comprobar_muro(muro())["asiento"].Ed > comprobar_muro(muro(relleno_nuevo=False))["asiento"].Ed
 
 

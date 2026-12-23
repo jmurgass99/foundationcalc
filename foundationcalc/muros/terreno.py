@@ -144,7 +144,10 @@ def asientos(m: Muro, presiones: list[float]) -> tuple[float, float, float]:
 
     ``presiones``: presión efectiva del terreno en franjas iguales de la base,
     desde la puntera. Suma elástica de Δσz/E hasta que Δσz < 0,2·σ'v0 en
-    puntera, centro y talón. Con ``relleno_nuevo`` se añade el relleno por
+    toda la base. La zapata se mueve como un sólido rígido: por reciprocidad
+    (Betti), su asiento y su giro son las medias del asiento del terreno
+    ponderadas con las presiones bajo una faja rígida, 1/√(a² - x²) y
+    x/√(a² - x²), exactas en el semiespacio. Con ``relleno_nuevo`` se añade el relleno por
     encima del terreno original en 4 alturas detrás del talón.
     """
     e0, yw = m.estratos[0], (m.agua_delante if m.agua_trasdos > 0 else -(m.freatico_bajo_base if
@@ -168,8 +171,10 @@ def asientos(m: Muro, presiones: list[float]) -> tuple[float, float, float]:
     if m.relleno_nuevo:
         ancho = 4 * alto
         cargas.append((m.relleno.gamma * max(alto - m.D, 0.0) + m.sobrecarga, ancho, m.B + ancho / 2))
-    puntos = (0.0, m.B / 2, m.B)
-    s, z, dz = [0.0] * 3, 0.0, 0.05 * m.B
+    n = 12                                                       # puntos de Gauss-Chebyshev
+    t = [math.cos((2 * i + 1) * math.pi / (2 * n)) for i in range(n)]
+    puntos = [m.B / 2 * (1 + ti) for ti in t]
+    s, z, dz = [0.0] * n, 0.0, 0.05 * m.B
     while z < 12 * alto:
         zm = z + dz / 2
         d = [sum(boussinesq_strip_load_dsigma_z(p, a, x - c, zm) for p, a, c in cargas) for x in puntos]
@@ -180,7 +185,9 @@ def asientos(m: Muro, presiones: list[float]) -> tuple[float, float, float]:
             raise FaltaDato(f"Falta el módulo E de «{e.nombre}», dentro de la zona de influencia.")
         s = [a + v * dz / e.E for a, v in zip(s, d)]            # kPa·m/MPa = mm
         z += dz
-    return s[0], s[2], z
+    medio = sum(s) / n
+    borde = 2 * sum(ti * v for ti, v in zip(t, s)) / n           # giro por B/2
+    return medio - borde, medio + borde, z
 
 
 __all__ = ["FaltaDato", "Seccion", "asientos", "estabilidad_global"]
