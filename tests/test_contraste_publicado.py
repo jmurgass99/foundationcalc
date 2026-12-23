@@ -244,7 +244,8 @@ def test_zapata_skyciv():
     assert (r["hundimiento"].Ed, r["hundimiento"].Rd) == pytest.approx((233.09, 1041.4), rel=2e-4)
     assert (r["cortante_x"].Rd, r["cortante_y"].Rd) == pytest.approx((169.70, 167.04), abs=0.01)
     assert (r["flexion_x"].Rd, r["flexion_y"].Rd) == pytest.approx((107.75, 105.26), abs=0.01)
-    assert 1.15 < r["flexion_x"].Ed / 18.05 < 1.25
+    # Vuelo de 0,495 m en vez de 0,45: (0,495/0,45)² explica toda la diferencia
+    assert r["flexion_x"].Ed / 1.1 ** 2 == pytest.approx(18.05, rel=0.005)
 
 
 def _muro_structville(phi, gG, gQ, rec_zapata=50, tierras=0.5, pasivo=False):
@@ -278,6 +279,20 @@ def test_muro_y_armado_structville():
     # Deslizamiento, con el pasivo: la fuente quita 0,2 m de excavación imprevista y la norma, 0,25 m
     s = muros.comprobar_muro(_muro_structville(30, 1.35, 1.5, pasivo=True))["deslizamiento"]
     assert (s.Ed, s.Rd) == pytest.approx((69.8, 92.1), rel=0.01)
+
+
+@pytest.mark.parametrize("phi,gG,gQ,herramienta,fuente", [(30, 1.35, 1.5, 0.971, 112.3 / 318.6), (24.791, 1.0, 1.3, 1.574, 95.2 / 119.1)])
+def test_hundimiento_structville_con_los_criterios_de_la_fuente(phi, gG, gQ, herramienta, fuente):
+    """Toda la diferencia sale del caso de carga y del pasivo, que la fuente resta de H y del momento."""
+    from foundationcalc.muros.calculo import _Disenador
+
+    m = _muro_structville(phi, gG, gQ)
+    assert muros.comprobar_muro(m)["hundimiento"].aprovechamiento == pytest.approx(herramienta, abs=0.002)
+    d = _Disenador(m, m.estratos[0], True)
+    a = d._factored_actions(gG, gG, True)
+    P = 0.5 * math.tan(math.radians(45 + phi / 2)) ** 2 * 18 * 0.85 ** 2
+    a.H_d, a.e_x = a.H_d - P, a.e_x - P * 0.85 / 3 / a.V_d
+    assert d._bearing(a)[2] == pytest.approx(fuente, rel=0.005)
 
 
 def test_tierras_de_la_puntera_pesan_lo_que_el_terreno_de_delante():
