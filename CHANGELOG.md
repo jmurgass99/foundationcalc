@@ -35,6 +35,12 @@
 
 ### Corregido
 
+- **Segunda ronda de la auditoría. Cambia resultados**:
+  1. `losas`: el momento en la cara del pilar salía hasta un 17 % corto según la malla; se corrige con una malla fina local.
+  2. `zapatas`, `losas` y `muros` junto a un talud: no se veía la rotura somera de una capa que aflora en él (F = 1,12 frente a 0,73).
+  3. `muros` junto a un talud: se contaban círculos que cortan el hormigón con la resistencia del relleno (falso NO CUMPLE).
+  4. Aviso cuando la única carga permanente lleva horizontal o momento y no declara `origen`.
+  5. `muros` junto a un talud: el nivel freático quedaba por encima del terreno donde el talud baja más que él (falso NO CUMPLE).
 - **Auditoría independiente de `zapatas`, `muros`, `pilotes` y `losas`. Cambia resultados**, casi siempre a más desfavorable:
   1. Pilotes de cabeza empotrada con carga horizontal: el momento de empotramiento ya entra en el reparto de axiles.
   2. Estratos situados bajo 1,5·B: se comprueban con la zapata equivalente (2:1).

@@ -22,7 +22,7 @@ from ..design.reinforcement import anchorage_length_ec2
 from . import fisura
 from . import presiones as pr
 from . import sismo, talud
-from .combinaciones import Comb, generar, selecciones
+from .combinaciones import Comb, aviso_origen, generar, selecciones, solo_peso
 from .modelo import Armado, ArmadoCalculado, Comprobacion, Estado, Estrato, Resultado, Zapata
 
 GAMMA_W = 9.81
@@ -779,6 +779,8 @@ def _comprobar(z: Zapata, con_global: bool = True) -> Resultado:
     if sis:
         avisos.append(sismo.AVISO)
     avisos += avisos_terreno(z)
+    if not z.combinaciones:
+        avisos += aviso_origen([a for a in z.acciones if a.tipo == "G"], solo_peso)
     vuelo_max = max((z.Lx - z.pilar_x) / 2 + abs(z.exc_x), (z.Ly - z.pilar_y) / 2 + abs(z.exc_y))
     if vuelo_max > 3 * z.h:
         avisos.append(f"Vuelo de {_n(vuelo_max)} m, más de 3 cantos: la hipótesis de zapata rígida no es fiable.")

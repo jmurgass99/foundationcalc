@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field, model_validator
 from ..design.reinforcement import anchorage_length_ec2
 from . import fisura
 from .calculo import _comp, _comprobar, _n, _ratio, _sin, alfa_patilla, estrato_en, peso, subpresion, texto_fisura
-from .combinaciones import _num, origenes, reparto_permanentes, selecciones
+from .combinaciones import _num, aviso_origen, origenes, reparto_permanentes, selecciones, solo_peso
 from .modelo import Accion, Armado, Comprobacion, Estado, Resultado, Zapata, _Base
 
 DIAMETROS = (12, 16, 20, 25, 32)
@@ -516,6 +516,8 @@ def comprobar(c: Centradora, con_global: bool = True) -> ResultadoCentradora:
     mod = _Modelo(c)
     hs = [mod.rigida()]
     avisos = []
+    for nombre, z in (("medianería", c.medianera), ("interior", c.interior)):
+        avisos += [f"Pilar de {nombre}: {a}" for a in aviso_origen([a for a in z.acciones if a.tipo == "G"], solo_peso)]
     sin_E = [z.nombre for z in (c.medianera, c.interior) if estrato_en(z, z.D).E is None]
     if not sin_E:
         hs += [mod.elastica(1.0), mod.elastica(2.0)]

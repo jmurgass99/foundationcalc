@@ -1,15 +1,21 @@
 """Fallos hallados en la auditoría de fórmulas, cada uno contra un cálculo aparte."""
 import math
 
+import numpy as np
 import pytest
 
+import foundationcalc.losas.calculo as lc
+from foundationcalc.analysis.global_stability import bishop
 from foundationcalc.crack_width_ec2 import CrackWidthInput, crack_width_EC2
 from foundationcalc.losas import Losa, comprobar_losa
 from foundationcalc.losas.modelo import Apoyo, CargaApoyo, Hipotesis
 from foundationcalc.muros import Muro, comprobar_muro
 from foundationcalc.muros.calculo import _Disenador
+from foundationcalc.muros.terreno import Seccion
+from foundationcalc.muros.terreno import estabilidad_global as global_muro
 from foundationcalc.pilotes import Pilotaje, comprobar_pilotaje
-from foundationcalc.zapatas import Accion, Armado, Estrato, TaludFrontal, Zapata, comprobar
+from foundationcalc.zapatas import Accion, Armado, Estrato, TaludFrontal, Zapata, comprobar, talud
+from foundationcalc.zapatas import calculo as zc
 
 
 def G(N, **k):
@@ -193,13 +199,64 @@ def test_12_muro_sobre_un_talud_alto():
     assert estados(sin)["global"] == "NO COMPROBADO"
 
 
-def test_13_la_malla_automatica_capta_el_momento_en_la_cara():
+def test_13_el_momento_en_la_cara_del_pilar_no_depende_de_la_malla(monkeypatch):
     def M(malla):
         l = Losa(Lx=10, Ly=8, h=.6, D=1, ks=2e4, variacion_ks=1, malla=malla, estratos=[arena(espesor=20, E=None)],
                  apoyos=[Apoyo(nombre=n, x=x, y=y, bx=.5, by=.5) for n, x, y in (("A", 1.5, 1.5), ("B", 5.2, 4.1), ("C", 8.5, 6.5))],
                  hipotesis=[Hipotesis(nombre="G", tipo="G", cargas=[CargaApoyo(apoyo=n, N=N) for n, N in (("A", 600), ("B", 1500), ("C", 700))])])
         return max(x["M_inf"] for x in comprobar_losa(l).modelos if x["tipo"] == "ELU")
-    assert M(None) > 1.12 * M(0.5)
+    monkeypatch.setattr(lc, "ELEMENTOS_MAX", 10 ** 4)
+    auto = M(None)
+    assert M(1.0) == pytest.approx(auto, rel=0.06)
+    # Contra la losa entera con malla fina, sin la corrección local
+    monkeypatch.setattr(lc._Refino, "__call__", lambda self, a: np.zeros((len(lc._contorno(self.l, self.p, a)[0]), 3, 3)))
+    assert M(1.0) < 0.85 * auto
+    assert M(0.5 / 3) == pytest.approx(auto, rel=0.05)
+
+
+def test_13_elementos_mucho_mayores_que_el_pilar_dejan_la_flexion_incompleta():
+    l = Losa(Lx=10, Ly=8, h=.6, D=1, ks=2e4, variacion_ks=1, malla=1.0, estratos=[arena(espesor=20, E=None)],
+             apoyos=[Apoyo(nombre="A", x=5, y=4, bx=.4, by=.4)], hipotesis=[Hipotesis(nombre="G", tipo="G", cargas=[CargaApoyo(apoyo="A", N=500)])])
+    assert estados(comprobar_losa(l))["flexion_malla"] == "NO COMPROBADO"
+
+
+def test_16_aviso_si_la_unica_permanente_lleva_horizontal():
+    def avisa(**k):
+        return any("única permanente" in a for a in comprobar(zap(acciones=[G(400, **k)])).avisos)
+    assert avisa(Vx=100) and avisa(Mx=50)
+    assert not avisa() and not avisa(Vx=100, origen="peso")
+
+
+def test_18_capa_sin_cohesion_que_aflora_bajo_el_agua():
+    z = zap(Lx=6, Ly=3, nivel_freatico=1, acciones=[G(1200)], talud_frontal=TaludFrontal(beta=10, altura=12, berma=1, lado="+x"),
+            estratos=[Estrato(nombre=n, espesor=e, gamma=g, gamma_sat=21, phi=p, c=c, E=30)
+                      for n, e, g, p, c in (("1", 3, 19, 36, 25), ("2", 3, 20, 24, 0), ("3", 60, 17, 32, 25))])
+    F = talud.estabilidad_global(z, zc.peso(z))[0].F
+    indefinido = (1 - 9.81 / 21) * math.tan(math.radians(24)) / z.coeficientes.gamma_M_global / math.tan(math.radians(10))
+    assert F == pytest.approx(indefinido, rel=0.04)              # antes, 1,12
+
+
+def test_19_el_circulo_no_atraviesa_el_muro():
+    m = Muro(H=1.5, e_coronacion=.3, e_base=.4, puntera=.8, talon=1.0, canto=.5, tierras_puntera=.5, relleno=arena(phi=30, E=None),
+             estratos=[arena(espesor=80, phi=36, c=3)], talud_frontal=TaludFrontal(beta=18, berma=1, altura=2))
+    c, _ = global_muro(m)
+    assert c.F > 1.3                                             # antes, 0,67 cortando el alzado
+    x = np.linspace(max(c.x_salida, 0), max(min(c.x_entrada, m.B), 0), 200)
+    y = c.yc - np.sqrt(c.R ** 2 - (x - c.xc) ** 2)
+    assert np.all((x <= 0) | (y <= 1e-6) | ((x < m.puntera) & (y >= m.canto - 1e-6)))
+    # Y ningún círculo del talud solo da menos: barrido aparte de salida, entrada y flecha, sin pasar del borde de la zapata
+    s = Seccion(m)
+    x1, x2, f = (v.ravel() for v in np.meshgrid(np.linspace(-9, -1.2, 60), np.linspace(-6, 0, 60), np.linspace(0.02, 0.5, 40)))
+    x1, x2, f = (v[x2 > x1 + 0.7] for v in (x1, x2, f))
+    y1, y2 = s.delante(x1), s.delante(x2)
+    L = np.hypot(x2 - x1, y2 - y1)
+    R = L * (0.25 + f ** 2) / (2 * f)
+    xc, yc = (x1 + x2) / 2 - (y2 - y1) / L * (R - f * L), (y1 + y2) / 2 + (x2 - x1) / L * (R - f * L)
+    F = bishop(xc, yc, R, (x1 + x2) / 2, s.delante, s.peso, lambda x, y: s.resistencia(x, y, False), s.presion, n=200)[0]
+    # Sobre la puntera, la columna pesa solo lo que queda por encima del círculo
+    assert s.peso(np.array([0.4]), np.array([0.7]))[0] == pytest.approx(0.3 * 19)
+    assert s.peso(np.array([0.4]), np.array([0.0]))[0] == pytest.approx(0.5 * 19 + 0.5 * m.gamma_hormigon)
+    assert c.F <= 1.005 * np.nanmin(F)
 
 
 def test_14_rozamiento_en_la_base():
@@ -285,3 +342,11 @@ def test_17_psi2_del_terreno_en_muros():
     from foundationcalc.muros import Muro
 
     assert Muro.model_fields["psi2"].default == 0.7
+
+
+def test_19_el_talud_corta_el_nivel_freatico_en_muros():
+    m = Muro(H=3, e_coronacion=.3, e_base=.4, puntera=.8, talon=1.6, canto=.5, tierras_puntera=.5, relleno=arena(phi=30, E=None),
+             estratos=[arena(espesor=80, phi=36, c=5)], talud_frontal=TaludFrontal(beta=15, berma=1, altura=6), freatico_bajo_base=1)
+    s, x = Seccion(m), np.array([-15.0])
+    assert s.agua(x) == pytest.approx(s.superficie(x))           # antes quedaba 2,6 m por encima, sin contar su peso
+    assert global_muro(m)[0].F > 0.6

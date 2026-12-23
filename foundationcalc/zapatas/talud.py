@@ -13,7 +13,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..analysis.global_stability import CirculoCritico, circulo_critico
+from ..analysis.global_stability import CirculoCritico, circulo_critico, circulo_por_cuerdas
 from .combinaciones import Comb, _sumar, _unicas, selecciones
 from .modelo import Zapata
 
@@ -84,6 +84,15 @@ class Seccion:
     def presion(self, x, y):
         return GAMMA_W * np.maximum(self.agua(x) - y, 0.0)
 
+    def puntos(self, n: int) -> np.ndarray:
+        """Abscisas del talud donde puede salir o entrar una rotura: repartidas, y pie, coronación y afloramientos."""
+        t = self.t
+        pie = -t.berma - t.altura / self.tan
+        cotas = [lo for _, lo, _ in self.limites[:-1]] + ([-self.z.nivel_freatico] if self.z.nivel_freatico is not None else [])
+        x = sorted({pie, -t.berma, *(-t.berma + y / self.tan for y in cotas if -t.altura < y < 0)})
+        x += [(a + b) / 2 for a, b in zip(x, x[1:])]
+        return np.unique(np.round(np.concatenate([x, np.linspace(pie - t.altura, 0.0, n)]), 6))
+
     def _planta(self, x):
         return (x >= 0) & (x <= self.b)
 
@@ -144,6 +153,14 @@ def buscar(s: Seccion, q: Carga, sin_drenaje: bool, rigida: bool = True, **kw) -
             fuerza=horizontal if q.p else None, **kw)
         if r is not None and (mejor is None or r.F < mejor.F):
             mejor = r
+    fino = kw.get("refinos", 5) > 2
+    x = s.puntos(24 if fino else 14)
+    detras = s.b + escala * np.array([0.02, 0.1, 0.25, 0.5, 1.0, 1.5])
+    r = circulo_por_cuerdas(
+        x, detras if q.p else x, s.superficie, lambda x, y: s.peso(x, y, q), lambda x, y: s.resistencia(x, y, sin_drenaje), s.presion,
+        cuerda_min=0.1 * largo, flechas=8 if fino else 6, refinos=4 if fino else 2, fuerza=horizontal if q.p else None)
+    if r is not None and (mejor is None or r.F < mejor.F):
+        mejor = r
     return mejor
 
 

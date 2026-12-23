@@ -53,18 +53,28 @@ def _unicas(combs: list[Comb]) -> list[Comb]:
     return list(vistas.values())
 
 
+def solo_peso(a) -> bool:
+    return a.N >= 0 and not any(abs(getattr(a, k)) > 1e-9 for k in COMPONENTES[1:])
+
+
 def origenes(permanentes: list, vertical=None, comprime=lambda a: a.N > 0) -> list[str]:
     """Origen de cada permanente. ``PESO`` es el de la estructura, el mismo del peso propio y del relleno.
 
     EN 1990, Tabla A1.2(B), nota 3: un coeficiente común solo vale para acciones del mismo origen. Si no se declara, va
     con el peso la que solo comprime en vertical, o la única permanente si comprime; las demás se toman independientes.
     """
-    def solo_peso(a) -> bool:
-        return a.N >= 0 and not any(abs(getattr(a, k)) > 1e-9 for k in COMPONENTES[1:])
-
     vertical = vertical or solo_peso
     unica = len(permanentes) == 1 and comprime(permanentes[0])
     return [(a.origen or "").strip().lower() or (PESO if unica or vertical(a) else f"sin declarar: {a.nombre}") for a in permanentes]
+
+
+def aviso_origen(permanentes: list, vertical, comprime=lambda a: a.N > 0) -> list[str]:
+    """Aviso si la única permanente reúne vertical y horizontal o momento y no declara origen: va con un solo coeficiente."""
+    if len(permanentes) != 1 or (permanentes[0].origen or "").strip() or vertical(permanentes[0]) or not comprime(permanentes[0]):
+        return []
+    return [f"«{permanentes[0].nombre}» es la única permanente y lleva horizontal o momento: se mayora entera con un solo coeficiente, como "
+            "peso de la estructura. Si la horizontal o el momento vienen de un empuje de tierras o de agua, el resultado puede quedar del "
+            f"lado inseguro: sepáralos en otra acción. Si todo viene del peso, declara el origen «{PESO}»."]
 
 
 def reparto_permanentes(orig: list[str], mayor: float, menor: float) -> Iterator[tuple[list[float], float]]:

@@ -29,14 +29,14 @@ class CirculoCritico:
 
 
 def bishop(
-    xc: np.ndarray, yc: np.ndarray, R: np.ndarray, x_dentro: float,
+    xc: np.ndarray, yc: np.ndarray, R: np.ndarray, x_dentro,
     superficie: Funcion, peso: Funcion, resistencia: Funcion, presion: Optional[Funcion] = None,
     n: int = 50, fuerza: Optional[Funcion] = None,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """F de cada círculo (``nan`` si no es válido), con sus abscisas de salida y entrada.
 
     Args:
-        x_dentro: abscisa que queda dentro de la masa deslizante en todos los círculos.
+        x_dentro: abscisa que queda dentro de la masa deslizante en todos los círculos, o una por círculo.
         superficie: y del terreno en x.
         peso: peso de la columna sobre (x, y_base), más la carga en superficie, kPa.
         resistencia: (c, tan φ) en (x, y_base).
@@ -48,7 +48,7 @@ def bishop(
     def arco(x):
         return yc - np.sqrt(np.maximum(R ** 2 - (x - xc) ** 2, 0.0))
 
-    dentro = np.full_like(xc, x_dentro)
+    dentro = np.broadcast_to(np.asarray(x_dentro, float).reshape(-1, 1), xc.shape).copy()
     ok = (np.abs(dentro - xc) < R) & (arco(dentro) <= superficie(dentro) + 1e-9)
     extremos = []
     for signo in (-1.0, 1.0):
@@ -63,6 +63,8 @@ def bishop(
     b = (xr - xl) / n
     x = xl + b * (np.arange(n) + 0.5)
     y = arco(x)
+    # Si el arco asoma entre los extremos, la masa no es una sola: no válido
+    ok = ok & (y <= superficie(x) + 1e-6 * R).all(axis=1, keepdims=True)
     sen = (x - xc) / R
     cos = np.sqrt(np.maximum(1 - sen ** 2, 1e-12))
     W = peso(x, y) * b
@@ -78,7 +80,7 @@ def bishop(
     for _ in range(100):
         m = cos + sen * t / F
         F1 = np.maximum((num / np.maximum(m, 0.05)).sum(axis=1, keepdims=True) / motor, 1e-3)
-        fin = np.abs(F1 - F).max() < 1e-6
+        fin = not (np.abs(F1 - F) > 1e-6).any()               # los nan no impiden parar
         F = F1
         if fin:
             break
@@ -124,4 +126,63 @@ def circulo_critico(
     return CirculoCritico(float(F[0]), mejor.xc, mejor.yc, mejor.R, float(xl[0]), float(xr[0]))
 
 
-__all__ = ["CirculoCritico", "bishop", "circulo_critico"]
+def circulo_por_cuerdas(
+    salidas: np.ndarray, entradas: np.ndarray, superficie: Funcion, peso: Funcion, resistencia: Funcion,
+    presion: Optional[Funcion] = None, cuerda_min: float = 0.0, flechas: int = 8, refinos: int = 4, fuerza: Optional[Funcion] = None,
+) -> Optional[CirculoCritico]:
+    """Círculo de menor F entre los que salen y entran en puntos dados de la superficie, y los próximos a los mejores.
+
+    Encuentra las roturas someras y locales, como la de una capa floja que aflora en el talud, que
+    ``circulo_critico`` no ve porque exige un punto común a todos los círculos.
+    """
+    cotas = (float(np.min(salidas)), float(np.max(salidas))), (float(np.min(entradas)), float(np.max(entradas)))
+
+    def evaluar(x1, x2, f, n=100):
+        """``f``: flecha del arco entre la cuerda."""
+        vale = (x2 - x1 > max(cuerda_min, 1e-6)) & (superficie(x2) > superficie(x1))
+        x1, x2, f = x1[vale], x2[vale], f[vale]
+        if not x1.size:
+            return None
+        y1, y2 = superficie(x1), superficie(x2)
+        L = np.hypot(x2 - x1, y2 - y1)
+        R = L * (0.25 + f ** 2) / (2 * f)
+        xc = (x1 + x2) / 2 - (y2 - y1) / L * (R - f * L)
+        yc = (y1 + y2) / 2 + (x2 - x1) / L * (R - f * L)
+        F, xl, xr = bishop(xc, yc, R, (x1 + x2) / 2, superficie, peso, resistencia, presion, n=n, fuerza=fuerza)
+        F = np.where(xr - xl > 0.9 * cuerda_min, F, np.nan)     # el arco puede cortar antes la superficie
+        return None if np.all(np.isnan(F)) else (F, x1, x2, f, xc, yc, R, xl, xr)
+
+    malla = [v.ravel() for v in np.meshgrid(np.unique(salidas), np.unique(entradas), np.geomspace(0.02, 0.5, flechas), indexing="ij")]
+    r = evaluar(*malla)
+    if r is None:
+        return None
+    # Se afina desde los mejores de zonas distintas: el mínimo puede estar junto a otro punto de partida
+    semillas = []
+    for i in np.argsort(r[0]):
+        if np.isnan(r[0][i]) or len(semillas) == 3:
+            break
+        if all(abs(r[1][i] - a) + abs(r[2][i] - b) > 0.5 * (b - a) for a, b, _ in semillas):
+            semillas.append((r[1][i], r[2][i], r[3][i]))
+    mejor = None
+    for a, b, f in semillas:
+        paso, razon = 0.25 * (b - a), 1.6
+        for _ in range(refinos + 1):
+            v = evaluar(*(m.ravel() for m in np.meshgrid(np.clip(np.linspace(a - paso, a + paso, 5), *cotas[0]),
+                                                       np.clip(np.linspace(b - paso, b + paso, 5), *cotas[1]),
+                                                       np.clip(f * np.geomspace(1 / razon, razon, 5), 0.01, 0.6), indexing="ij")))
+            if v is None:
+                break
+            i = int(np.nanargmin(v[0]))
+            a, b, f = float(v[1][i]), float(v[2][i]), float(v[3][i])
+            if mejor is None or v[0][i] < mejor[0]:
+                mejor = (float(v[0][i]), a, b, f)
+            paso, razon = paso / 2, razon ** 0.5
+    if mejor is None:
+        return None
+    v = evaluar(*(np.array([m]) for m in mejor[1:]), n=4000)
+    if v is None:
+        return None
+    return CirculoCritico(*(float(v[k][0]) for k in (0, 4, 5, 6, 7, 8)))
+
+
+__all__ = ["CirculoCritico", "bishop", "circulo_critico", "circulo_por_cuerdas"]

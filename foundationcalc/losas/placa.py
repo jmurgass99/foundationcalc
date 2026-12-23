@@ -50,7 +50,7 @@ class Placa:
         from scipy.sparse import coo_matrix, csc_matrix
         from scipy.sparse.linalg import splu
 
-        self.Lx, self.Ly, self.nx, self.ny = Lx, Ly, nx, ny
+        self.Lx, self.Ly, self.nx, self.ny, self.E = Lx, Ly, nx, ny, E
         self.dx, self.dy = dx, dy = Lx / nx, Ly / ny
         self.a = dx * dy
         self.nn, self.ne = (nx + 1) * (ny + 1), nx * ny

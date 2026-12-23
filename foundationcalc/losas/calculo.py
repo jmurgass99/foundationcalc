@@ -18,7 +18,7 @@ from ..design.punching_shear import _k_tabla_6_1, beta_con_momento
 from ..design.reinforcement import anchorage_length_ec2
 from ..zapatas import calculo as zc
 from ..zapatas import fisura
-from ..zapatas.combinaciones import _num, origenes, reparto_permanentes, selecciones
+from ..zapatas.combinaciones import _num, aviso_origen, origenes, reparto_permanentes, selecciones
 from ..zapatas.modelo import Accion, Armado, CombinacionDirecta, Comprobacion, Estado, Zapata
 from . import armadura
 from .modelo import Apoyo, CercosPunzonamiento, Losa, Refuerzo, ResultadoLosa
@@ -66,12 +66,17 @@ def combinaciones(l: Losa) -> dict[str, list[Comb]]:
     return {k: list({(c.f, c.g): c for c in v}.values()) for k, v in out.items()}
 
 
-def _origenes(l: Losa) -> list[str]:
-    """Origen de cada hipótesis permanente; sin declarar, es peso la que solo comprime en vertical en todos los apoyos."""
+def _permanentes(l: Losa) -> tuple:
+    """(hipótesis permanentes, si solo comprime en vertical en todos los apoyos, si su resultante comprime)."""
     def vertical(h) -> bool:
         return h.q >= 0 and all(c.N >= 0 and not any((c.Mx, c.My, c.Vx, c.Vy)) for c in h.cargas)
 
-    return origenes([h for h in l.hipotesis if h.tipo == "G"], vertical, lambda h: resultante(l, l.hipotesis.index(h))["N"] > 0)
+    return [h for h in l.hipotesis if h.tipo == "G"], vertical, lambda h: resultante(l, l.hipotesis.index(h))["N"] > 0
+
+
+def _origenes(l: Losa) -> list[str]:
+    """Origen de cada hipótesis permanente; sin declarar, es peso la que solo comprime en vertical en todos los apoyos."""
+    return origenes(*_permanentes(l))
 
 
 def resultante(l: Losa, i: int) -> dict[str, float]:
@@ -131,7 +136,7 @@ def _flotacion(l: Losa, z: Zapata) -> list[Comprobacion]:
 
 # -------------------------------------------------------------- terreno
 def mallado(l: Losa) -> tuple[int, int]:
-    # Medio pilar: con elementos del tamaño del pilar el momento en su cara sale hasta un 20 % bajo
+    # Medio pilar. El pico de momento que falta en su cara lo añade _Refino
     lado = l.malla or max(min(min(min(a.bx, a.by) for a in l.apoyos) / 2, l.h, min(l.Lx, l.Ly) / 8), 0.1)
     lado = max(lado, math.sqrt(l.Lx * l.Ly / ELEMENTOS_MAX))
     return max(math.ceil(l.Lx / lado - 1e-9), 4), max(math.ceil(l.Ly / lado - 1e-9), 4)
@@ -333,6 +338,50 @@ def _contorno(l: Losa, p: Placa, a: Apoyo) -> tuple[np.ndarray, np.ndarray]:
     return x, y
 
 
+class _Refino:
+    """Lo que la malla de la losa no ve del momento junto a un pilar, que crece como un logaritmo al acercarse.
+
+    Se resuelve una ventana alrededor del pilar con la misma malla y con otra de un sexto de pilar, con los mismos apoyos
+    en su contorno. La diferencia entre las dos es local y se suma al resultado de la losa.
+    """
+
+    def __init__(self, l: Losa, p: Placa):
+        self.l, self.p, self.hechos = l, p, {}
+
+    def __call__(self, a: Apoyo) -> np.ndarray:
+        """(puntos de ``_contorno``, [Mx, My, Mxy], [N, Mx, My]) por unidad de carga del pilar."""
+        l, p = self.l, self.p
+
+        def ventana(c, b, d, n):
+            i0, i1 = math.floor((c - b / 2) / d + 1e-9) - 3, math.ceil((c + b / 2) / d - 1e-9) + 3
+            return (0 if i0 <= 1 else i0), (n if i1 >= n - 1 else i1)
+
+        (j0, j1), (i0, i1) = ventana(a.x, a.bx, p.dx, p.nx), ventana(a.y, a.by, p.dy, p.ny)
+        x, y = a.x - j0 * p.dx, a.y - i0 * p.dy
+        clave = (round(x, 4), round(y, 4), a.bx, a.by, j1 - j0, i1 - i0, j0 == 0, j1 == p.nx, i0 == 0, i1 == p.ny)
+        if clave in self.hechos:
+            return self.hechos[clave]
+        px, py = _contorno(l, p, a)
+        px, py = px - j0 * p.dx, py - i0 * p.dy
+        k = max(math.ceil(max(p.dx, p.dy) / (min(a.bx, a.by) / 6) - 1e-9), 1)
+        while k > 1 and (j1 - j0) * (i1 - i0) * k * k > 1500:
+            k -= 1
+        M = []
+        for f in (1, k):
+            v = Placa((j1 - j0) * p.dx, (i1 - i0) * p.dy, l.h, p.E, (j1 - j0) * f, (i1 - i0) * f)
+            F = np.stack([v.huella(x, y, a.bx, a.by, *u) for u in ((1, 0, 0), (0, 1, 0), (0, 0, 1))], axis=1)
+            K = v.S + v.T.T @ v.T * v.a * (l.ks or 2e4)
+            n = np.arange(v.nn)
+            j, i = n % (v.nx + 1), n // (v.nx + 1)
+            fijo = (j == 0) & (j0 > 0) | (j == v.nx) & (j1 < p.nx) | (i == 0) & (i0 > 0) | (i == v.ny) & (i1 < p.ny)
+            w = np.zeros((v.nn, 3))
+            w[~fijo] = np.linalg.solve(K[np.ix_(~fijo, ~fijo)], F[~fijo])
+            R = (v.B @ w).reshape(v.ne, 5, 3)[:, :3]
+            M.append(np.einsum("pe,ecu->pcu", v.interpolar_centros(px, py), R))
+        self.hechos[clave] = M[1] - M[0]
+        return self.hechos[clave]
+
+
 def _cortante_medio(p: Placa, R: np.ndarray, ancho: float) -> np.ndarray:
     """Cortante de cada elemento, promediado en un ancho 2d perpendicular a su dirección."""
     from scipy.ndimage import uniform_filter1d
@@ -466,11 +515,17 @@ def _hormigon(l: Losa, an: _Analisis, combs: dict[str, list[Comb]]):
     # Bajo cada apoyo vale el momento en su cara (EC2 §5.3.2.2(3)), interpolado para que no dependa de dónde caen los elementos
     caras = []
     dist = []
+    refino = _Refino(l, p)
     for a in l.apoyos:
         ddx, ddy = np.abs(p.xc - a.x) - a.bx / 2, np.abs(p.yc - a.y) - a.by / 2
         dentro = (ddx < p.dx / 2 - 1e-9) & (ddy < p.dy / 2 - 1e-9)      # elementos que pisa
         cx, cy = np.maximum(ddx, 0), np.maximum(ddy, 0)
-        caras.append((np.flatnonzero(dentro), p.interpolar_centros(*_contorno(l, p, a))))
+        local = None
+        if not a.es_muro:
+            propias = [next((c for c in h.cargas if c.apoyo == a.nombre), None) for h in l.hipotesis]
+            cargas = np.array([(c.N, c.Mx + c.Vy * l.h, c.My + c.Vx * l.h) if c else (0, 0, 0) for c in propias] + [(0, 0, 0)], float)
+            local = np.einsum("pcu,hu->pch", refino(a), cargas)         # la última columna es el peso propio
+        caras.append((np.flatnonzero(dentro), p.interpolar_centros(*_contorno(l, p, a)), local))
         dist.append(np.hypot(cx, cy))
     dm = sec.d(20, "y") / 2 + sec.d(20, "x") / 2
     lejos = np.all([r >= (1.0 if a.es_muro else 2.0) * dm - 1e-9 for a, r in zip(l.apoyos, dist)], axis=0)
@@ -496,8 +551,8 @@ def _hormigon(l: Losa, an: _Analisis, combs: dict[str, list[Comb]]):
                     continue
                 R = (p.B @ w).reshape(p.ne, 5)
                 wa = _wood_armer(R[:, :3])
-                for idx, I in caras:
-                    wc = _wood_armer(I @ R[:, :3])
+                for idx, I, local in caras:
+                    wc = _wood_armer(I @ R[:, :3] + (0 if local is None else local @ an._coef(c)))
                     for k in CARAS:
                         wa[k][idx] = wc[k].max()
                 destino = Mu if tipo == "ELU" else Mcp
@@ -706,6 +761,12 @@ def comprobar_losa(l: Losa) -> ResultadoLosa:
     else:
         c2, bases, refs, modelos, av, mapas, r.cercos = _hormigon(l, an, combs)
         comp += c2
+        # La malla local corrige el momento con elementos de hasta dos pilares; más allá no está probada
+        grandes = [a.nombre for a in l.apoyos if not a.es_muro and max(an.placa.dx, an.placa.dy) > 2.05 * min(a.bx, a.by)]
+        if grandes:
+            comp.append(zc._sin("flexion_malla", "Flexión junto a pilares, tamaño de malla", "EN 1992-1-1 §6.1",
+                                f"Elementos de {_n(max(an.placa.dx, an.placa.dy))} m, más del doble que el pilar en {', '.join(grandes)}: el "
+                                "momento en su cara puede quedar corto. Reduce la malla o calcula la losa por partes."))
         avisos += av
         if mapa is not None:
             mapas["asiento"] = mapa
@@ -716,13 +777,11 @@ def comprobar_losa(l: Losa) -> ResultadoLosa:
         if an.elastico is None:
             avisos.append("Solo se usa el modelo de balasto, que no transmite asiento de unas zonas a otras: con carga uniforme da "
                           "momento nulo. Da E en todos los estratos para añadir el medio elástico.")
-        lado = max(r.elemento)
-        if lado > 0.65 * min([min(a.bx, a.by) for a in l.apoyos if not a.es_muro] or [math.inf]):
-            avisos.append(f"Elementos de {_n(lado)} m, más de medio pilar: el momento en la cara del pilar puede salir hasta un 20 % bajo. "
-                          "Reduce el tamaño de malla.")
     if l.nivel_freatico is not None and l.nivel_freatico < l.D:
         avisos.append("La losa queda bajo el nivel freático: la estanquidad y la fase de obra no se comprueban.")
     avisos += zc.avisos_terreno(z)
+    if not l.directas:
+        avisos += aviso_origen(*_permanentes(l))
     if len({e.nombre for e in zc.estratos_influencia(z)}) > 1:
         avisos.append("Hay varios estratos bajo la losa: el hundimiento se comprueba con cada uno como si fuera homogéneo y se toma el peor.")
     r.avisos = avisos

@@ -182,5 +182,5 @@ def comprobaciones(z: Zapata, bases: list["_Base"]) -> list[Comprobacion]:
 
 
 AVISO = ("Sismo: los esfuerzos se toman tal como llegan, con el factor de importancia y la capacidad de la estructura ya incluidos (EN 1998-1 §4.4.2.6). "
-         "No se añade la inercia de la propia zapata ni se calculan las vigas de atado (EN 1998-5 §5.4.1.2). En edificios en España rige la NCSE-02: "
-         "EN 1998 es voluntaria.")
+         "No se añade la inercia de la propia zapata ni se calculan las vigas de atado (EN 1998-5 §5.4.1.2). Es una comprobación voluntaria: no "
+         "sustituye a la de la norma sismorresistente obligatoria, que en edificación en España es la NCSE-02 salvo que se haya aprobado otra después.")
