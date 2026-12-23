@@ -496,6 +496,9 @@ class RetainingWallPage(BasePage):
             out.writeln(f"  {label:<13} util = {util*100:>5.1f}%",
                        tag="ok" if util <= 1.0 else "fail")
         out.writeln()
+        out.writeln(f"  Annex {res.annex}, gamma_R;v = {res.gamma_Rv:.2f}")
+        for aviso in res.avisos:
+            out.writeln(f"  {aviso}")
         out.writeln("==== STRUCTURAL FORCES (per m run) ====", tag="title")
         out.writeln(f"  Stem base: M = {res.M_stem_base:>6.1f} kN.m/m   "
                    f"V = {res.V_stem_base:>6.1f} kN/m")

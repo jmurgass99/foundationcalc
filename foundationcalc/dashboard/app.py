@@ -35,7 +35,7 @@ except ImportError as e:  # pragma: no cover
     ) from e
 
 from foundationcalc._brand import NAME as _BRAND_NAME, TAGLINE as _BRAND_TAGLINE
-from foundationcalc.codes.eurocode7 import DesignApproach
+from foundationcalc.codes.eurocode7 import DesignApproach, NationalAnnex
 from foundationcalc.codes.eurocode8 import (
     GroundType,
     ImportanceClass,
@@ -79,9 +79,14 @@ def _page_retaining_wall():
         gamma_found = st.number_input("Foundation gamma (kN/m3)", value=20.0)
         surcharge = st.number_input("Surcharge q (kN/m2)", value=10.0)
         water_h = st.number_input("Water height (m)", value=0.0, step=0.5)
-        da_label = st.selectbox("Design Approach", ["DA1-C1", "DA1-C2", "DA2", "DA3"], index=2)
+        da_label = st.selectbox("Design Approach", ["DA1-C1", "DA1-C2", "DA2", "DA2*", "DA3"], index=2)
         da_map = {"DA1-C1": DesignApproach.DA1_C1, "DA1-C2": DesignApproach.DA1_C2,
+                  "DA2*": DesignApproach.DA2_STAR,
                   "DA2": DesignApproach.DA2, "DA3": DesignApproach.DA3}
+        annex = NationalAnnex(st.selectbox("National annex", ["SPAIN", "EU"]))
+        structure = st.selectbox("Structure type (Spanish bearing factor)", ["building", "other"])
+        gamma_sat = st.number_input("Backfill saturated gamma (kN/m3)", value=21.0)
+        water_f = st.number_input("Water height in front (m)", value=0.0, step=0.5)
 
     if st.button("Run check", key="rw_run"):
         geo = CantileverWallGeometry(
@@ -91,19 +96,24 @@ def _page_retaining_wall():
         )
         backfill = SoilLayer(name="fill", thickness=10,
                             soil_type=SoilType.COHESIONLESS,
-                            friction_angle=phi_fill, unit_weight=gamma_fill)
+                            friction_angle=phi_fill, unit_weight=gamma_fill,
+                            saturated_unit_weight=gamma_sat)
         foundation = SoilLayer(name="found", thickness=10,
                               soil_type=SoilType.COHESIONLESS,
                               friction_angle=phi_found, unit_weight=gamma_found)
         load = RetainingWallLoading(
             backfill=backfill, foundation_soil=foundation,
             surcharge_q=surcharge, water_height=water_h,
+            water_height_front=min(water_f, water_h),
             use_coulomb=True, delta_over_phi=2 / 3,
         )
         des = CantileverWallDesigner(
             geo, load, Concrete(fck=30), design_approach=da_map[da_label],
+            annex=annex, structure_type=structure,
         )
         res = des.check()
+        for aviso in res.avisos:
+            st.warning(aviso)
 
         c1, c2, c3 = st.columns(3)
         c1.metric("Bearing utilization", f"{res.bearing_utilization * 100:.1f} %",

@@ -10,6 +10,17 @@
 
 ### Corregido
 
+- **Muro en ménsula (`CantileverWallDesigner`)**, errores del lado inseguro:
+  - la sobrecarga sobre el talón ya no cuenta como favorable en deslizamiento y hundimiento; se evalúan todos los casos;
+  - Anejo español por defecto (γR;v 2,15 o 1,85 en vez de 1,40; γR;e 2,00). **Cambia resultados**: con `annex=NationalAnnex.EU_RECOMMENDED` se recupera el 1,40;
+  - agua: subpresión en la base, empuje de agua en el alzado, nivel delante del muro y peso sumergido;
+  - talud: altura del trasdós virtual y cuña de relleno sobre el talón;
+  - forma de la zapata: muro indefinido en vez de una faja de 10 m, que daba s_q de hasta 1,2;
+  - cohesión en el ancho eficaz, y deslizamiento sin drenaje con cu y el límite 0,4·V;
+  - esfuerzos en talón y puntera con cargas y reacción del mismo caso (antes no estaban en equilibrio);
+  - `DA2*` era idéntico a `DA2`; ahora aplica los coeficientes a los efectos en hundimiento.
+- **`services.walls`** ignoraba la resistencia del hormigón introducida (`f_ck` en vez de `fck`).
+
 - **Instalación**: `pip install foundationcalc` no se podía importar porque numpy no figuraba como dependencia.
 - **Despegue biaxial** en `services.footings` y `analysis.base_pressure`: usaban Navier fuera del núcleo y subestimaban q_max
   (4·N/A en vez de 6·N/A con e = L/4 en los dos ejes). Ahora se resuelve el contacto sin tracciones.

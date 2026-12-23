@@ -195,13 +195,13 @@ def _wall(slope=0.0, surcharge=0.0, da=DesignApproach.DA2, passive=False, c_foun
 def test_wall_virtual_back_uses_inclined_rankine():
     """φ = 30°, α = 20°: K_a = 0,4142 (antes 0,3333, el de relleno horizontal).
 
-    P = ½·K_a·γ·H_v², H_v = 5 + 0,55 = 5,55 m, componente horizontal P·cos 20°.
+    P = ½·K_a·γ·H_v², H_v = 5 + 0,55 + 2,5·tan 20° = 6,46 m (el terreno sube sobre el talón).
     """
     des = _wall(slope=20.0)
     tp = des._active_thrust_parts()
     Ka = Ka_rankine_inclined(30.0, 20.0)
     assert Ka == pytest.approx(0.41421, abs=1e-4)
-    P = 0.5 * Ka * 19.0 * 5.55 ** 2
+    P = 0.5 * Ka * 19.0 * (5.55 + 2.5 * math.tan(math.radians(20.0))) ** 2
     assert tp["P_h_earth"] == pytest.approx(P * math.cos(math.radians(20.0)), rel=1e-12)
     assert tp["P_v_earth"] == pytest.approx(P * math.sin(math.radians(20.0)), rel=1e-12)
 
@@ -233,15 +233,17 @@ def test_wall_surcharge_thrust_takes_gamma_q():
 def test_wall_sliding_divides_the_tangent_and_uses_gamma_re():
     """DA1-C2 (γ_φ = 1,25, γ_R;h = γ_R;e = 1,0) con pasivo delante.
 
-    H_Rd = V_d·tan φ/1,25 + c/1,25·B + P_p/1,0. Antes: tan(φ/1,25) y P_p/1,4.
+    H_Rd = V_d·tan φ/1,25 + c/1,25·B' + P_p/1,0. Antes: tan(φ/1,25) y P_p/1,4.
+    Cohesión solo en el ancho eficaz B' = B − 2e (§6.5.3). Pasivo desde la base de la zapata con el
+    terreno rebajado un 10 % de la altura contenida (§9.3.2.2): h = 1,35 − 0,1·(5,55 − 1,35) = 0,93 m.
     """
     des = _wall(da=DesignApproach.DA1_C2, passive=True, c_found=5.0)
     res = des.check()
     pf = get_partial_factors(DesignApproach.DA1_C2, LimitState.GEO)
     assert pf.soil.gamma_phi == 1.25 and pf.resistance.gamma_Re == 1.0
     V = res.actions.V_d
-    P_p = passive_thrust(H=0.8, gamma=20.0, phi_deg=32.0, c_prime=5.0).thrust_P
-    expected = V * math.tan(math.radians(32.0)) / 1.25 + 5.0 / 1.25 * 3.95 + P_p / 1.0
+    P_p = passive_thrust(H=0.93, gamma=20.0, phi_deg=32.0, c_prime=5.0).thrust_P
+    expected = V * math.tan(math.radians(32.0)) / 1.25 + 5.0 / 1.25 * (3.95 - 2 * res.actions.e_x) + P_p / 1.0
     assert res.sliding_H_Rd == pytest.approx(expected, rel=1e-12)
 
 
@@ -252,21 +254,23 @@ def test_wall_heel_and_toe_moments_from_the_real_pressure_diagram():
         M = w·l²/2 − l²·(q_a + 2·q_b)/6
     Puntera (longitud 1,0 m) con q de q_0 (borde) a q_t (cara):
         M = l²·(2·q_0 + q_t)/6 − w_t·l²/2
+    Cargas y reacción con los mismos coeficientes: antes se restaba la reacción con pesos × 1,0 a unas
+    cargas × 1,35, fuera de equilibrio.
     """
     des = _wall()
-    act = des._factored_actions()
-    res = des.check()
+    case = (1.0, 1.35, False)
+    act = des._factored_actions(*case)
+    res = des._slab_forces(act, *case)
     B, V, e = 3.95, act.V_d, act.e_x
     assert abs(e) <= B / 6
     q = lambda x: V / B * (1 + 12 * e * (B / 2 - x) / B ** 2)  # noqa: E731
-    gG = get_partial_factors(DesignApproach.DA2, LimitState.STR).actions.gamma_G_unfav
-    w_heel = gG * (25.0 * 0.55 + 19.0 * 5.0)
-    w_toe = gG * (25.0 * 0.55 + 19.0 * 0.8)
+    w_heel = 25.0 * 0.55 + 19.0 * 5.0
+    w_toe = (25.0 * 0.55 + 19.0 * 0.8)
     l_h, l_t = 2.5, 1.0
     M_heel = w_heel * l_h ** 2 / 2 - l_h ** 2 * (q(1.45) + 2 * q(B)) / 6
     M_toe = l_t ** 2 * (2 * q(0.0) + q(1.0)) / 6 - w_toe * l_t ** 2 / 2
-    assert res.M_heel == pytest.approx(abs(M_heel), rel=1e-4)
-    assert res.M_toe == pytest.approx(abs(M_toe), rel=1e-4)
+    assert res["M_heel"] == pytest.approx(abs(M_heel), rel=1e-4)
+    assert res["M_toe"] == pytest.approx(abs(M_toe), rel=1e-4)
     # Con la resultante hacia la puntera (e > 0) la presión baja hacia el talón.
     assert e > 0 and q(1.45) < q(0.0)
 

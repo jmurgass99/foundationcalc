@@ -21,6 +21,8 @@ build complete reports for each designer.
 
 from __future__ import annotations
 
+import textwrap
+
 import os
 from dataclasses import dataclass, field
 from datetime import date
@@ -258,7 +260,8 @@ def report_retaining_wall(
     fig = builder.section(
         "1. Ultimate-limit-state checks",
         [
-            f"Total vertical action  V_d = {_fmt(result.actions.V_d)} kN/m",
+            f"National annex: {result.annex}   gamma_R;v = {result.gamma_Rv:.2f}   "
+            f"Sliding case: V_d = {_fmt(result.actions.V_d)} kN/m",
             f"Total horizontal H_d = {_fmt(result.actions.H_d)} kN/m",
             f"Eccentricity e_x = {_fmt(result.actions.e_x, 3)} m  "
             f"(B/6 = {_fmt(g.B / 6.0, 3)} m)",
@@ -334,6 +337,9 @@ def report_retaining_wall(
         x=0.07, y=0.78, width=0.86, col_widths=[0.30, 0.35, 0.35],
     )
 
+    for i, line in enumerate(ln for a in result.avisos for ln in textwrap.wrap("- " + a, 115)):
+        builder.add_text(fig, 0.07, 0.58 - 0.018 * i, line, fontsize=8)
+
     # Moment/shear bar plot
     def _bars(ax):
         labels = ["Stem", "Heel", "Toe"]
@@ -346,7 +352,7 @@ def report_retaining_wall(
             ax.text(i, v, _fmt(v), ha="center",
                     va="bottom" if v >= 0 else "top", fontsize=8)
 
-    builder.add_figure(fig, rect=(0.10, 0.18, 0.80, 0.45), plotter=_bars,
+    builder.add_figure(fig, rect=(0.10, 0.10, 0.80, 0.32), plotter=_bars,
                        caption="Critical-section moments for stem / heel / toe")
     builder.close_page(fig)
     return builder.save()

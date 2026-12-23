@@ -8,7 +8,10 @@ de apoyo φ' = 32°, γ = 20 kN/m³. `CantileverWallDesigner`:
   del enfoque (M2 en DA1-C2 y DA3); tierras con γ_G y sobrecarga con γ_Q;
 - deslizamiento con tan φ_d = tan φ/γ_φ, portante por ancho eficaz, vuelco
   EQU con coeficientes EQU sobre valores característicos;
-- talón y puntera con la distribución real de presiones bajo la zapata.
+- talón y puntera con la distribución real de presiones bajo la zapata, cargas
+  y reacción del mismo caso;
+- casos con la sobrecarga solo detrás del talón o también encima, y Anejo
+  Nacional español (γR;v = 2,15 en DA2).
 Hasta la 1.1.0: el talud no cambiaba K_a, el empuje usaba φ_k en todos los
 enfoques, la sobrecarga iba con γ_G, el ángulo (no la tangente) se dividía por
 γ_φ en el deslizamiento, el vuelco EQU se mayoraba dos veces y la presión en
@@ -52,30 +55,33 @@ def main() -> None:
           if worst[2] == "DA3" else "\n")
 
     d = designer(0.0, DesignApproach.DA2)
-    a = d._factored_actions()
     r = d.check()
     pf = get_partial_factors(DesignApproach.DA2, LimitState.GEO)
     Ka = Ka_rankine_inclined(33.0, 0.0)
     Hv = 5.55
     Hd = 1.35 * 0.5 * Ka * 19 * Hv ** 2 + 1.5 * Ka * 10 * Hv
     print(f"DA2 a mano: H_v = {Hv} m, K_a = {Ka:.4f}; H_d = 1,35·½·K_a·19·{Hv}² + 1,5·K_a·10·{Hv} = {Hd:.1f} kN/m "
-          f"(paquete {a.H_d:.1f})")
+          f"(paquete {r.actions.H_d:.1f})")
+    # Caso que gobierna el talón: pesos × 1,0 y sobrecarga × 1,5 también sobre el talón
+    case = max(d._cases(), key=lambda c: d._slab_forces(d._factored_actions(*c), *c)["M_heel"])
+    a = d._factored_actions(*case)
+    wf, _, q_heel = case
+    print(f"  caso del talón: pesos × {wf}, sobrecarga sobre el talón: {'sí' if q_heel else 'no'}")
     B, V, e = 3.95, a.V_d, a.e_x
     q = lambda x: V / B * (1 + 12 * e * (B / 2 - x) / B ** 2)  # noqa: E731
-    gG = 1.35
-    w_heel = gG * (25 * 0.55 + 19 * 5.0) + 1.5 * 10.0
+    w_heel = wf * (25 * 0.55 + 19 * 5.0) + (15.0 if q_heel else 0.0)
     M_heel = w_heel * 2.5 ** 2 / 2 - 2.5 ** 2 * (q(1.45) + 2 * q(B)) / 6
-    w_toe = gG * (25 * 0.55 + 19 * 0.8)
+    w_toe = wf * (25 * 0.55 + 19 * 0.8)
     M_toe = 1.0 ** 2 * (2 * q(0.0) + q(1.0)) / 6 - w_toe * 1.0 ** 2 / 2
     print(f"  presiones: q(puntera) = {q(0):.1f}, q(cara puntera) = {q(1.0):.1f}, q(cara talón) = {q(1.45):.1f}, "
           f"q(final talón) = {q(B):.1f} kPa (e = {e:.3f} m hacia la puntera)")
     print(f"  talón: M = {w_heel:.1f}·2,5²/2 − 2,5²·(q_a + 2q_b)/6 = {M_heel:.1f} kN·m/m (paquete {r.M_heel:.1f}); "
-          f"puntera: M = (2q_0 + q_t)/6 − {w_toe:.1f}/2 = {M_toe:.1f} kN·m/m (paquete {r.M_toe:.1f})")
+          f"puntera: M = (2q_0 + q_t)/6 − {w_toe:.1f}/2 = {M_toe:.1f} kN·m/m en este caso; envolvente del paquete {r.M_toe:.1f}")
     tan_d = 0.6249 / pf.soil.gamma_phi
-    print(f"  deslizamiento: H_Rd = V_d·tan 32°/γ_φ/γ_R;h = {V:.1f}·{tan_d:.4f}/{pf.resistance.gamma_Rh} = "
-          f"{V * tan_d / pf.resistance.gamma_Rh:.1f} kN/m (paquete {r.sliding_H_Rd:.1f})")
-    print("Límites: peso del relleno sobre el talón con superficie horizontal aunque haya talud; alzado con Coulomb sin "
-          "componente cos δ; la portante sustituye el muro por una faja de 10 m; sin agua salvo `water_height`.")
+    print(f"  deslizamiento: H_Rd = V_d·tan 32°/γ_φ/γ_R;h = {r.actions.V_d:.1f}·{tan_d:.4f}/{pf.resistance.gamma_Rh} = "
+          f"{r.actions.V_d * tan_d / pf.resistance.gamma_Rh:.1f} kN/m (paquete {r.sliding_H_Rd:.1f})")
+    print("Límites: alzado con Coulomb sin componente cos δ; sin estabilidad global, asientos, armado ni sismo; "
+          "sin agua salvo `water_height`.")
 
 
 if __name__ == "__main__":

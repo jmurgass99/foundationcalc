@@ -31,7 +31,7 @@ from typing import Optional
 from pydantic import BaseModel, Field
 
 from ..analysis.earth_pressure import active_thrust
-from ..codes.eurocode7 import DesignApproach, LimitState, get_partial_factors
+from ..codes.eurocode7 import DesignApproach, LimitState, NationalAnnex, get_partial_factors
 from ..core.material import Concrete
 from ..core.soil import SoilLayer
 from .retaining_wall import (
@@ -88,13 +88,20 @@ class CounterfortWallDesigner:
         loading: RetainingWallLoading,
         concrete: Concrete,
         design_approach: DesignApproach = DesignApproach.DA2,
+        annex: NationalAnnex = NationalAnnex.SPAIN,
+        structure_type: str = "building",
     ):
         self.geo = geometry
         self.load = loading
         self.concrete = concrete
         self.da = design_approach
+        self.annex = annex
+        self.structure_type = structure_type
 
     def check(self) -> CounterfortWallResult:
+        if self.load.water_height > self.geo.base_thickness or self.load.backfill_slope_deg != 0:
+            raise ValueError("Counterfort wall: water on the stem and sloping backfill are not modelled "
+                             "in the slab and counterfort forces.")
         # ----- Global stability via the equivalent cantilever ------------
         eq_geo = CantileverWallGeometry(
             H=self.geo.H,
@@ -106,7 +113,8 @@ class CounterfortWallDesigner:
             embedment_front=self.geo.embedment_front,
         )
         eq_des = CantileverWallDesigner(eq_geo, self.load, self.concrete,
-                                       design_approach=self.da)
+                                       design_approach=self.da, annex=self.annex,
+                                       structure_type=self.structure_type)
         eq_res = eq_des.check()
 
         # ----- Horizontal stem moments (one-way slab over counterforts) --
