@@ -39,6 +39,11 @@ settlement and reinforcement, with a PDF report. A missing input gives INCOMPLET
 `foundationcalc.pilotes` checks groups of equal piles under a rigid cap: bearing, block failure, uplift, downdrag, settlement,
 lateral load, pile reinforcement and caps on 1, 2 or 4 piles. It can also search for the pile length.
 
+## Rafts
+
+`foundationcalc.losas` checks rectangular rafts with columns and walls on elastic ground (subgrade modulus range and layered
+elastic half-space, no tension): bearing, uplift, settlement, reinforcement, cracking, shear and punching.
+
 ## Example
 
 Seismic check of a 4 × 4 × 0.8 m footing at 1.2 m depth on sand (φ = 34°), with N = 990 kN, H = 100 kN and M = 200 kN·m:

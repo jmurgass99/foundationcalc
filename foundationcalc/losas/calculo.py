@@ -1,0 +1,626 @@
+"""Comprobación de losas de cimentación.
+
+Terreno: EN 1997-1 con DA-2 y Anejo Nacional español, con la losa como una
+única cimentación rígida (``zapatas.calculo``); subpresión en estado UPL.
+Esfuerzos: placa sobre terreno elástico sin tracciones (``placa``).
+Hormigón: EN 1992-1-1 §6.1, §6.2.2, §6.4, §7.3.3 y §9.2.1.1.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import NamedTuple, Optional
+
+import numpy as np
+
+from ..analysis.stress import boussinesq_rect_centre
+from ..design.punching_shear import beta_con_momento
+from ..design.reinforcement import anchorage_length_ec2
+from ..zapatas import calculo as zc
+from ..zapatas.combinaciones import _num, selecciones
+from ..zapatas.modelo import Accion, Armado, CombinacionDirecta, Comprobacion, Estado, Zapata
+from .modelo import Apoyo, Losa, Refuerzo, ResultadoLosa
+from .placa import Placa, Suelo, flexibilidad
+
+ELEMENTOS_MAX = 1200
+SEPARACIONES = (250, 200, 150, 125, 100)
+MU_LIM = 0.295              # x/d ≈ 0,45, sin armadura de compresión
+CARAS = (("inferior", "x"), ("inferior", "y"), ("superior", "x"), ("superior", "y"))
+_n = zc._n
+
+
+class Comb(NamedTuple):
+    nombre: str
+    f: tuple[float, ...]        # coeficiente de cada hipótesis
+    g: float                    # del peso propio y de la subpresión
+
+
+# ------------------------------------------------------------- acciones
+def combinaciones(l: Losa) -> dict[str, list[Comb]]:
+    g = l.coeficientes
+    out: dict[str, list[Comb]] = {"ELU": [], "ELS-car": [], "ELS-cp": []}
+    hs = l.hipotesis
+    if l.directas:
+        for i, h in enumerate(hs):
+            if h.tipo in out:
+                f = tuple(float(k == i) for k in range(len(hs)))
+                for gp in ((g.gamma_G, g.gamma_G_fav) if h.tipo == "ELU" else (1.0,)):
+                    out[h.tipo].append(Comb(h.nombre + (f" + {_num(gp)}·PP" if h.tipo == "ELU" else ""), f, gp))
+        return out
+
+    def comb(gG: float, fq: dict[str, float]) -> Comb:
+        f = tuple(gG if h.tipo == "G" else fq.get(h.nombre, 0.0) for h in hs)
+        return Comb(" + ".join(f"{_num(x)}·{h.nombre}" for x, h in zip(f, hs) if x), f, gG)
+
+    for sel in selecciones([h for h in hs if h.tipo == "Q"]):
+        for gG in (g.gamma_G, g.gamma_G_fav):
+            out["ELU"].append(comb(gG, {a.nombre: g.gamma_Q * (1 if dom else a.psis[0]) for a, dom in sel}))
+        out["ELS-car"].append(comb(1.0, {a.nombre: 1.0 if dom else a.psis[0] for a, dom in sel}))
+        out["ELS-cp"].append(comb(1.0, {a.nombre: a.psis[2] for a, _ in sel}))
+    return {k: list({(c.f, c.g): c for c in v}.values()) for k, v in out.items()}
+
+
+def resultante(l: Losa, i: int) -> dict[str, float]:
+    """Resultante de la hipótesis i en el centro de la losa, cara superior."""
+    ap = {a.nombre: a for a in l.apoyos}
+    h = l.hipotesis[i]
+    r = dict(N=h.q * l.Lx * l.Ly, Mx=0.0, My=0.0, Vx=0.0, Vy=0.0)
+    for c in h.cargas:
+        a = ap[c.apoyo]
+        r["N"] += c.N
+        r["My"] += c.My + c.N * (a.x - l.Lx / 2)
+        r["Mx"] += c.Mx + c.N * (a.y - l.Ly / 2)
+        r["Vx"] += c.Vx
+        r["Vy"] += c.Vy
+    return r
+
+
+def como_zapata(l: Losa) -> Zapata:
+    """La losa como cimentación rígida única: mismo hundimiento, vuelco y deslizamiento que una zapata."""
+    lado = 0.01 * min(l.Lx, l.Ly)
+    acc, comb = [], []
+    for i, h in enumerate(l.hipotesis):
+        if l.directas:
+            comb.append(CombinacionDirecta(nombre=h.nombre, tipo=h.tipo, **resultante(l, i)))
+        else:
+            acc.append(Accion(nombre=h.nombre, tipo=h.tipo, categoria=h.categoria, psi=h.psi, grupo=h.grupo, **resultante(l, i)))
+    return Zapata(nombre=l.nombre, Lx=l.Lx, Ly=l.Ly, h=l.h, D=l.D, pilar_x=lado, pilar_y=lado, fck=l.fck, fyk=l.fyk,
+                  recubrimiento=l.recubrimiento, gamma_hormigon=l.gamma_hormigon, gamma_relleno=0.0, estratos=l.estratos,
+                  nivel_freatico=l.nivel_freatico, q_adm=l.q_adm, acciones=acc, combinaciones=comb,
+                  hormigonada_in_situ=l.hormigonada_in_situ, wk_max=l.wk_max, coeficientes=l.coeficientes)
+
+
+def _flotacion(l: Losa, z: Zapata) -> list[Comprobacion]:
+    u = zc.subpresion(z)
+    if u <= 0:
+        return []
+    datos = ("flotacion", "Subpresión (UPL)", "EN 1997-1 §2.4.7.4")
+    A = l.Lx * l.Ly
+    dst, peso = l.upl_G_dst * u * A, zc.peso(z)
+    filas = []
+    if l.directas:
+        if zc._ratio(dst, l.upl_G_stb * peso) > 1:
+            return [zc._sin(*datos, "Las combinaciones importadas no separan el peso permanente, y la losa sola no basta.")]
+        filas.append((dst / (l.upl_G_stb * peso), dst, l.upl_G_stb * peso, "", "solo con el peso de la losa"))
+    else:
+        N = [resultante(l, i)["N"] for i in range(len(l.hipotesis))]
+        stb = peso + sum(max(x, 0) for x, h in zip(N, l.hipotesis) if h.tipo == "G")
+        d = dst + l.upl_G_dst * sum(max(-x, 0) for x, h in zip(N, l.hipotesis) if h.tipo == "G")
+        d += max(sum(l.coeficientes.gamma_Q * (1 if dom else a.psis[0]) * max(-N[l.hipotesis.index(a)], 0) for a, dom in sel)
+                 for sel in selecciones([h for h in l.hipotesis if h.tipo == "Q"]))
+        filas.append((zc._ratio(d, l.upl_G_stb * stb), d, l.upl_G_stb * stb, "G",
+                      "con todo el peso permanente; en obra hay que rebajar el agua hasta tenerlo"))
+    return [zc._comp(*datos, filas, "kN")]
+
+
+# -------------------------------------------------------------- terreno
+def mallado(l: Losa) -> tuple[int, int]:
+    lado = l.malla or max(min(min(min(a.bx, a.by) for a in l.apoyos), l.h, min(l.Lx, l.Ly) / 8), 0.2)
+    lado = max(lado, math.sqrt(l.Lx * l.Ly / ELEMENTOS_MAX))
+    return max(math.ceil(l.Lx / lado - 1e-9), 4), max(math.ceil(l.Ly / lado - 1e-9), 4)
+
+
+def capas_elasticas(l: Losa, z: Zapata, q: float) -> tuple[list[tuple[float, float, float]], list[str]]:
+    """Capas (techo, base, E en kPa) bajo la losa hasta donde Δσz < 20 % de σ'v0, y estratos sin E."""
+    B, L = sorted((l.Lx, l.Ly))
+    paso, t = 0.05 * B, 0.0
+    while t < 6 * B and boussinesq_rect_centre(max(q, 1.0), B, L, t + paso) >= 0.2 * zc.tension_efectiva(z, l.D + t + paso):
+        t += paso
+    t = max(t, paso)
+    capas, falta, techo = [], [], 0.0
+    for i, e in enumerate(l.estratos):
+        base = math.inf if i == len(l.estratos) - 1 else techo + e.espesor
+        a, b = max(techo - l.D, 0.0), min(base - l.D, t)
+        if b > a + 1e-9:
+            if e.E is None:
+                falta.append(e.nombre)
+            else:
+                capas.append((a, b, e.E * 1e3))
+        techo = base
+    return capas, falta
+
+
+class _Analisis:
+    """Soluciones unitarias (una por hipótesis y una de peso menos subpresión) con cada modelo de terreno."""
+
+    def __init__(self, l: Losa, z: Zapata, combs: dict[str, list[Comb]]):
+        self.l = l
+        nx, ny = mallado(l)
+        self.placa = p = Placa(l.Lx, l.Ly, l.h, 22e6 * ((l.fck + 8) / 10) ** 0.3, nx, ny)
+        self.w0 = zc.peso(z) / (l.Lx * l.Ly) - zc.subpresion(z)
+        ap = {a.nombre: a for a in l.apoyos}
+        cols = []
+        for h in l.hipotesis:
+            F = h.q * p.uniforme()
+            for c in h.cargas:
+                a = ap[c.apoyo]
+                F = F + p.huella(a.x, a.y, a.bx, a.by, c.N, c.Mx + c.Vy * l.h, c.My + c.Vx * l.h)
+            cols.append(F)
+        self.F = np.stack([*cols, self.w0 * p.uniforme()], axis=1)
+        self.q = np.array([h.q for h in l.hipotesis] + [self.w0])
+        self.elastico: Optional[int] = None
+        self.flex: Optional[np.ndarray] = None
+        self.suelos: list[Suelo] = []
+        if l.ks is not None:
+            v = l.variacion_ks
+            for k in dict.fromkeys((l.ks / v, l.ks, l.ks * v)):
+                self.suelos.append(Suelo.balasto(f"balasto {_n(k / 1e3, 1)} MN/m³", p, k))
+        car = combs["ELS-car"] or combs["ELU"]
+        q = max(float(self._coef(c) @ self.F.sum(axis=0)) for c in car) / (l.Lx * l.Ly)
+        capas, self.falta = capas_elasticas(l, z, q)
+        self.prof = capas[-1][1] if capas else 0.0
+        if not self.falta:
+            self.flex = flexibilidad(nx, ny, p.dx, p.dy, capas)
+            self.elastico = len(self.suelos)
+            self.suelos.append(Suelo.elastico("medio elástico", p, self.flex))
+        self.lin = [s.lineal(self.F) for s in self.suelos]
+
+    @staticmethod
+    def _coef(c: Comb) -> np.ndarray:
+        return np.array([*c.f, c.g])
+
+    def resolver(self, m: int, c: Comb):
+        """(w, fuerza por elemento, ¿equilibrio?)"""
+        k = self._coef(c)
+        w, f = self.lin[m]
+        return self.suelos[m].contacto(w @ k, f @ k)
+
+
+# ------------------------------------------------------------- hormigón
+class _Seccion:
+    """Flexión por metro de ancho. Las barras según X van en la capa exterior de cada cara."""
+
+    def __init__(self, l: Losa):
+        g = l.coeficientes
+        self.l = l
+        self.fyd, self.fcd = l.fyk / g.gamma_s, g.alpha_cc * l.fck / g.gamma_c
+        self.fctm = 0.30 * l.fck ** (2 / 3)
+
+    def d(self, phi: float, eje: str) -> float:
+        return self.l.h - (self.l.recubrimiento + phi * (0.5 if eje == "x" else 1.5)) / 1000
+
+    def as_min(self, d: float) -> float:
+        h = self.l.h * 1e3
+        fl = max(1.6 - self.l.h, 1.0) * self.fctm
+        return max(0.26 * self.fctm / self.l.fyk * d * 1e6, 0.0013 * d * 1e6, 1e3 * h ** 2 / 6 * fl / (0.9 * d * 1e3 * self.fyd))
+
+    def as_flexion(self, M: np.ndarray, d: float) -> np.ndarray:
+        mu = np.maximum(M, 0) / (d ** 2 * self.fcd * 1e3)
+        zb = np.minimum(d / 2 * (1 + np.sqrt(np.maximum(1 - 2 * mu, 0))), 0.95 * d)
+        return np.where(mu > MU_LIM, np.inf, np.maximum(M, 0) / (zb * self.fyd) * 1e3)
+
+    def m_rd(self, As: float, d: float) -> float:
+        zb = min(d - As * self.fyd / (1e6 * self.fcd) / 2, 0.95 * d)
+        return min(As * self.fyd * zb / 1e3, MU_LIM * d ** 2 * self.fcd * 1e3)
+
+    def sigma_lim(self, phi: float, s: float) -> float:
+        """Mayor σs que admite el control indirecto de fisura, por diámetro o por separación (Tablas 7.2N y 7.3N)."""
+        tab = zc._FISURA[self.l.wk_max]
+
+        def inv(k: int, v: float) -> float:
+            if v > tab[0][k]:
+                return 0.0
+            for a, b in zip(tab, tab[1:]):
+                if v >= b[k]:
+                    return a[0] + (b[0] - a[0]) * (a[k] - v) / (a[k] - b[k]) if a[k] > b[k] else b[0]
+            return tab[-1][0]
+        return max(inv(1, phi), inv(2, s))
+
+    def necesaria(self, Mu: np.ndarray, Mcp: np.ndarray, phi: float, s: float, d: float) -> np.ndarray:
+        """Área por metro (mm²/m) por ELU y por fisuración."""
+        lim = self.sigma_lim(phi, s)
+        fis = np.maximum(Mcp, 0) * 1e3 / (0.9 * d * lim) if lim > 0 else np.where(Mcp > 1e-9, np.inf, 0.0)
+        return np.maximum(self.as_flexion(Mu, d), fis)
+
+
+def _area(a: Armado) -> float:
+    return math.pi * a.diametro ** 2 / 4 * 1e3 / a.separacion
+
+
+def _wood_armer(M: np.ndarray) -> dict[tuple[str, str], np.ndarray]:
+    """Momentos de armado por cara y dirección (tracción positiva) a partir de (Mx, My, Mxy) por columnas."""
+    mx, my, t = M[:, 0], M[:, 1], np.abs(M[:, 2])
+    out = {}
+    for cara, s in (("inferior", 1.0), ("superior", -1.0)):
+        a, b = s * mx, s * my
+        ax, ay = a + t, b + t
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ay = np.where(ax < 0, b + np.where(a != 0, t ** 2 / np.abs(a), 0.0), ay)
+            ax = np.where((b + t) < 0, a + np.where(b != 0, t ** 2 / np.abs(b), 0.0), ax)
+        out[cara, "x"], out[cara, "y"] = np.maximum(ax, 0), np.maximum(ay, 0)
+    return out
+
+
+def _zonas(l: Losa, p: Placa, sec: _Seccion, cara: str, eje: str, base: Armado, Mu, Mcp) -> tuple[list[Refuerzo], np.ndarray, bool]:
+    """Refuerzos donde la malla no basta, área dispuesta por elemento y si se ha podido armar todo."""
+    from scipy.ndimage import find_objects, label
+
+    A0, phi, s = _area(base), base.diametro, base.separacion
+    prov = np.full(p.ne, A0)
+    nec = sec.necesaria(Mu, Mcp, phi, s, sec.d(phi, eje))
+    et, _ = label((nec > A0 * (1 + 1e-9)).reshape(p.ny, p.nx), structure=np.ones((3, 3)))
+    out, ok = [], True
+    for sy, sx in find_objects(et):
+        dentro = np.zeros((p.ny, p.nx), bool)
+        dentro[sy, sx] = True
+        dentro = dentro.ravel()
+        for fr in zc.DIAMETROS:
+            fm = max(fr, phi)
+            As = A0 + _area(Armado(diametro=fr, separacion=s))
+            d = sec.d(fm, eje)
+            req = sec.necesaria(Mu[dentro], Mcp[dentro], fm, s, d).max()
+            if As >= req:
+                break
+        else:
+            ok = False
+        prov[dentro] = np.maximum(prov[dentro], As)
+        # Prolongación: decalaje d más el anclaje de la barra a plena carga
+        ext = d + anchorage_length_ec2(fr, l.fck, l.fyk, 1.0, 1.0)[1] / 1e3
+        ex, ey = (ext, 0.0) if eje == "x" else (0.0, ext)
+        out.append(Refuerzo(cara=cara, direccion=eje.upper(), diametro=fr, separacion=s,
+                            x0=max(sx.start * p.dx - ex, 0), x1=min(sx.stop * p.dx + ex, l.Lx),
+                            y0=max(sy.start * p.dy - ey, 0), y1=min(sy.stop * p.dy + ey, l.Ly),
+                            As_nec=float(min(req, 1e6)), As=As))
+    return out, prov, ok
+
+
+def _armar(l: Losa, p: Placa, sec: _Seccion, cara: str, Mu: dict, Mcp: dict):
+    """La malla corrida de una cara, igual en las dos direcciones, y sus refuerzos con menos acero en total."""
+    dada = l.base_inferior if cara == "inferior" else l.base_superior
+    mejor, coste = None, math.inf
+    candidatas = [dada] if dada else [Armado(diametro=f, separacion=s) for f in zc.DIAMETROS for s in SEPARACIONES]
+    for a in candidatas:
+        if not dada and _area(a) < max(sec.as_min(sec.d(a.diametro, e)) for e in "xy"):
+            continue
+        total, ref, provs, bien = 2 * _area(a) * l.Lx * l.Ly, [], {}, True
+        for e in "xy":
+            r, prov, ok = _zonas(l, p, sec, cara, e, a, Mu[cara, e], Mcp[cara, e])
+            ref += r
+            provs[e] = prov
+            bien &= ok
+            total += sum((x.As - _area(a)) * (x.x1 - x.x0) * (x.y1 - x.y0) for x in r)
+        total += 0.0 if bien else 1e12
+        if total < coste:
+            mejor, coste = (a, ref, provs), total
+    return mejor or (Armado(diametro=zc.DIAMETROS[-1], separacion=SEPARACIONES[-1]), [], {e: np.zeros(p.ne) for e in "xy"})
+
+
+def _contorno(l: Losa, p: Placa, a: Apoyo) -> tuple[np.ndarray, np.ndarray]:
+    """Puntos en las caras del apoyo que no quedan en el borde de la losa."""
+    nx, ny = max(3, math.ceil(a.bx / p.dx) + 1), max(3, math.ceil(a.by / p.dy) + 1)
+    tx, ty = np.linspace(a.x - a.bx / 2, a.x + a.bx / 2, nx), np.linspace(a.y - a.by / 2, a.y + a.by / 2, ny)
+    x = np.concatenate([tx, tx, np.full(ny, tx[0]), np.full(ny, tx[-1])])
+    y = np.concatenate([np.full(nx, ty[0]), np.full(nx, ty[-1]), ty, ty])
+    return x, y
+
+
+def _cortante_medio(p: Placa, R: np.ndarray, ancho: float) -> np.ndarray:
+    """Cortante de cada elemento, promediado en un ancho 2d perpendicular a su dirección."""
+    from scipy.ndimage import uniform_filter1d
+
+    Qx, Qy = R[:, 3].reshape(p.ny, p.nx), R[:, 4].reshape(p.ny, p.nx)
+    impar = lambda n: max(2 * round((n - 1) / 2) + 1, 1)                    # noqa: E731
+    Qx = uniform_filter1d(Qx, impar(ancho / p.dy), axis=0, mode="nearest")
+    Qy = uniform_filter1d(Qy, impar(ancho / p.dx), axis=1, mode="nearest")
+    return np.hypot(Qx, Qy).ravel()
+
+
+class _Punz:
+    """Perímetros de control de un pilar. Con bordes a menos de 2d se prueba también el perímetro abierto hasta el borde."""
+
+    def __init__(self, l: Losa, p: Placa, a: Apoyo, d: float):
+        self.a, self.d = a, d
+        libre = dict(o=a.x - a.bx / 2, e=l.Lx - a.x - a.bx / 2, s=a.y - a.by / 2, n=l.Ly - a.y - a.by / 2)
+        cerca = {k for k, v in libre.items() if v < 2 * d}
+        self.ex, self.ey = bool(cerca & {"o", "e"}), bool(cerca & {"s", "n"})
+        self.beta = 1.5 if self.ex and self.ey else 1.4 if (self.ex or self.ey) else 1.15
+        self.pos = "esquina" if self.ex and self.ey else "borde" if (self.ex or self.ey) else "interior"
+        self.u0 = 2 * (a.bx + a.by)
+        if self.ex and self.ey:
+            self.u0 = min(3 * d, a.bx + a.by)
+        elif self.ex or self.ey:
+            c1, c2 = (a.bx, a.by) if self.ex else (a.by, a.bx)
+            self.u0 = min(c2 + 3 * d, c2 + 2 * c1)
+        caja = [a.x - a.bx / 2, a.x + a.bx / 2, a.y - a.by / 2, a.y + a.by / 2]
+        abierta = [0.0 if "o" in cerca else caja[0], l.Lx if "e" in cerca else caja[1],
+                   0.0 if "s" in cerca else caja[2], l.Ly if "n" in cerca else caja[3]]
+        m = 5
+        sx = ((np.arange(p.nx * m) + 0.5) / m * p.dx)[None, :]
+        sy = ((np.arange(p.ny * m) + 0.5) / m * p.dy)[:, None]
+        self.per = []                       # (distancia, perímetro, fracción de cada elemento dentro)
+        for x0, x1, y0, y1 in ([caja, abierta] if cerca else [caja]):
+            dist = np.hypot(np.maximum(np.maximum(x0 - sx, sx - x1), 0), np.maximum(np.maximum(y0 - sy, sy - y1), 0))
+            for r in np.linspace(0.25 * d, 2 * d, 8):
+                u = self._perimetro(l, x0, x1, y0, y1, r)
+                if u > 0.05 * d:
+                    fr = (dist <= r).reshape(p.ny, m, p.nx, m).mean(axis=(1, 3)).ravel()
+                    self.per.append((float(r), u, fr))
+
+    @staticmethod
+    def _perimetro(l: Losa, x0, x1, y0, y1, r) -> float:
+        """Longitud, dentro de la losa, del contorno a distancia r del rectángulo."""
+        eps = 1e-9
+        t = np.linspace(0, math.pi / 2, 181)
+        t = (t[:-1] + t[1:]) / 2
+        u = 0.0
+        for cond, largo in ((y0 - r > eps, x1 - x0), (y1 + r < l.Ly - eps, x1 - x0), (x0 - r > eps, y1 - y0), (x1 + r < l.Lx - eps, y1 - y0)):
+            u += largo if cond else 0.0
+        for cx, sgx in ((x0, -1), (x1, 1)):
+            for cy, sgy in ((y0, -1), (y1, 1)):
+                X, Y = cx + sgx * r * np.cos(t), cy + sgy * r * np.sin(t)
+                dentro = (X > eps) & (X < l.Lx - eps) & (Y > eps) & (Y < l.Ly - eps)
+                u += r * math.pi / 2 * dentro.mean()
+        return u
+
+
+def _hormigon(l: Losa, an: _Analisis, combs: dict[str, list[Comb]]):
+    p, sec = an.placa, _Seccion(l)
+    Mu = {k: np.zeros(p.ne) for k in CARAS}
+    Mcp = {k: np.zeros(p.ne) for k in CARAS}
+    de = {k: np.full(p.ne, -1) for k in CARAS}
+    modelos, avisos = [], []
+    muros = [a for a in l.apoyos if a.es_muro]
+    pilares = [a for a in l.apoyos if not a.es_muro]
+    # Bajo cada apoyo vale el momento en su cara (EC2 §5.3.2.2(3)), interpolado para que no dependa de dónde caen los elementos
+    caras = []
+    dist = []
+    for a in l.apoyos:
+        ddx, ddy = np.abs(p.xc - a.x) - a.bx / 2, np.abs(p.yc - a.y) - a.by / 2
+        dentro = (ddx < p.dx / 2 - 1e-9) & (ddy < p.dy / 2 - 1e-9)      # elementos que pisa
+        cx, cy = np.maximum(ddx, 0), np.maximum(ddy, 0)
+        caras.append((np.flatnonzero(dentro), p.interpolar_centros(*_contorno(l, p, a))))
+        dist.append(np.hypot(cx, cy))
+    dm = sec.d(20, "y") / 2 + sec.d(20, "x") / 2
+    lejos = np.all([r >= (1.0 if a.es_muro else 2.0) * dm - 1e-9 for a, r in zip(l.apoyos, dist)], axis=0)
+    punz = [_Punz(l, p, a, dm) for a in pilares]
+    ih = {a.nombre: [next((c for c in h.cargas if c.apoyo == a.nombre), None) for h in l.hipotesis] for a in pilares}
+    cort = (0.0, "", "")
+    peor: list[dict] = [{} for _ in pilares]
+    kk = min(1 + math.sqrt(0.2 / dm), 2.0)
+    vmin = 0.035 * kk ** 1.5 * math.sqrt(l.fck)
+
+    sin_eq = None
+    for tipo in ("ELU", "ELS-cp", "ELS-car"):
+        for m, s in enumerate(an.suelos):
+            qmax, contacto, Mb, Mt = 0.0, 1.0, 0.0, 0.0
+            for ic, c in enumerate(combs[tipo]):
+                w, f, ok = an.resolver(m, c)
+                if not ok:
+                    sin_eq = sin_eq or f"«{c.nombre}» ({tipo}, {s.nombre})"
+                    continue
+                qmax, contacto = max(qmax, f.max() / p.a), min(contacto, float((f > 0).mean()))
+                if tipo == "ELS-car":
+                    continue
+                R = (p.B @ w).reshape(p.ne, 5)
+                wa = _wood_armer(R[:, :3])
+                for idx, I in caras:
+                    wc = _wood_armer(I @ R[:, :3])
+                    for k in CARAS:
+                        wa[k][idx] = wc[k].max()
+                destino = Mu if tipo == "ELU" else Mcp
+                for k in CARAS:
+                    v = wa[k]
+                    if tipo == "ELU":
+                        de[k] = np.where(v > destino[k], ic, de[k])
+                    destino[k] = np.maximum(destino[k], v)
+                    if k[0] == "inferior":
+                        Mb = max(Mb, v.max())
+                    else:
+                        Mt = max(Mt, v.max())
+                if tipo == "ELS-cp":
+                    continue
+                if lejos.any():
+                    v = float(_cortante_medio(p, R, 2 * dm)[lejos].max())
+                    if v > cort[0]:
+                        cort = (v, c.nombre, s.nombre)
+                k = an._coef(c)
+                neta = f - float(an.q @ k) * p.a        # reacción menos carga repartida, peso y subpresión
+                for a, pz, pe in zip(pilares, punz, peor):
+                    N, Mx, My = (sum(fi * getattr(ca, at) for fi, ca in zip(c.f, ih[a.nombre]) if ca) for at in ("N", "Mx", "My"))
+                    Mx += sum(fi * ca.Vy for fi, ca in zip(c.f, ih[a.nombre]) if ca) * l.h
+                    My += sum(fi * ca.Vx for fi, ca in zip(c.f, ih[a.nombre]) if ca) * l.h
+                    if N <= 0:
+                        pe["traccion"] = True
+                        continue
+                    for r, u, fr in pz.per:
+                        V = N - max(float(fr @ neta), 0.0)
+                        if V <= 0:
+                            continue
+                        b = max(pz.beta, beta_con_momento(a.bx, a.by, r, V, Mx_kNm=Mx, My_kNm=My))
+                        v = b * V / (u * dm)
+                        if v * r > pe.get("vr", 0.0):   # resistencia ∝ 2d/r: manda el mayor v·r
+                            pe.update(vr=v * r, v=v, r=r, b=b, comb=c.nombre, suelo=s.nombre)
+                    b0 = max(pz.beta, beta_con_momento(a.bx, a.by, 0.25 * dm, N, Mx_kNm=Mx, My_kNm=My))
+                    if b0 * N / (pz.u0 * dm) > pe.get("v0", 0.0):
+                        pe.update(v0=b0 * N / (pz.u0 * dm), comb0=c.nombre)
+            if combs[tipo]:
+                modelos.append(dict(tipo=tipo, suelo=s.nombre, q_max=qmax, contacto=contacto, M_inf=Mb, M_sup=Mt))
+
+    nombres = {("inferior", "x"): "flexion_inf_x", ("inferior", "y"): "flexion_inf_y",
+               ("superior", "x"): "flexion_sup_x", ("superior", "y"): "flexion_sup_y"}
+    if sin_eq:
+        motivo = f"No hay equilibrio con {sin_eq}: la losa se levanta o vuelca."
+        return ([zc._sin(k, t, "EN 1992-1-1", motivo) for k, t in (("flexion", "Flexión"), ("cortante", "Cortante"),
+                                                                    ("punzonamiento", "Punzonamiento"))], {}, [], modelos, avisos, {})
+    comp, bases, refs, provs = [], {}, [], {}
+    for cara in ("inferior", "superior"):
+        base, ref, prov = _armar(l, p, sec, cara, Mu, Mcp)
+        bases[cara] = base
+        refs += ref
+        for e in "xy":
+            k = (cara, e)
+            provs[k] = prov[e]
+            fmax = max([base.diametro] + [r.diametro for r in ref if r.direccion == e.upper()])
+            d = sec.d(fmax, e)
+            Rd = np.array([sec.m_rd(x, d) for x in prov[e]])
+            i = int(np.argmax(np.where(Rd > 0, Mu[k] / np.maximum(Rd, 1e-9), np.where(Mu[k] > 0, 1e9, 0))))
+            nr = sum(r.direccion == e.upper() for r in ref)
+            sitio = f"en x = {_n(p.xc[i], 1)}, y = {_n(p.yc[i], 1)} m; {nr} zona(s) con refuerzo"
+            comp.append(zc._comp(nombres[k], f"Flexión, cara {cara}, barras según {e.upper()}", "EN 1992-1-1 §6.1",
+                                 [(zc._ratio(Mu[k][i], Rd[i]), float(Mu[k][i]), float(Rd[i]),
+                                   combs["ELU"][de[k][i]].nombre if de[k][i] >= 0 else "", sitio)], "kN·m/m"))
+            if combs["ELS-cp"]:
+                sig = Mcp[k] * 1e3 / (0.9 * d * np.maximum(prov[e], 1e-9))
+                j = int(np.argmax(sig))
+                lim = sec.sigma_lim(fmax, base.separacion)
+                comp.append(zc._comp("fisuracion_" + nombres[k][8:], f"Fisuración, cara {cara}, según {e.upper()}", "EN 1992-1-1 §7.3.3",
+                                     [(zc._ratio(float(sig[j]), lim), float(sig[j]), lim, "cuasipermanente",
+                                       f"control indirecto, wk = {_n(l.wk_max, 1)} mm; tensión del acero")], "MPa"))
+            else:
+                comp.append(zc._sin("fisuracion_" + nombres[k][8:], f"Fisuración, cara {cara}, según {e.upper()}",
+                                    "EN 1992-1-1 §7.3.3", "No hay combinaciones ELS-cp."))
+        am = max(sec.as_min(sec.d(base.diametro, e)) for e in "xy")
+        comp.append(zc._comp(f"cuantia_{cara[:3]}", f"Cuantía mínima, cara {cara}", "EN 1992-1-1 §9.2.1.1",
+                             [(am / _area(base), am / 100, _area(base) / 100, "", "Ed = mínima, Rd = malla corrida")], "cm²/m"))
+    crd = 0.18 / l.coeficientes.gamma_c
+
+    def vrd(rho: float) -> float:
+        return max(crd * kk * (100 * min(rho, 0.02) * l.fck) ** (1 / 3), vmin) * 1e3
+
+    if lejos.any():
+        VRd = vrd(min(_area(b) for b in bases.values()) / (dm * 1e6)) * dm
+        comp.append(zc._comp("cortante", "Cortante", "EN 1992-1-1 §6.2.2", [
+            (cort[0] / VRd, cort[0], VRd, cort[1], f"media en un ancho 2d, a más de 2d de los pilares y d de los muros; {cort[2]}")], "kN/m"))
+    filas, filas0 = [], []
+    vmax = 0.4 * 0.6 * (1 - l.fck / 250) * sec.fcd * 1e3
+    for a, pz, pe in zip(pilares, punz, peor):
+        if pe.get("traccion"):
+            avisos.append(f"El pilar «{a.nombre}» llega a traccionarse: no se comprueba su arranque.")
+        cerca = (np.abs(p.xc - a.x) <= a.bx / 2 + 3 * dm) & (np.abs(p.yc - a.y) <= a.by / 2 + 3 * dm)
+        rho = math.sqrt(math.prod(float(provs["inferior", e][cerca].mean()) / (dm * 1e6) for e in "xy")) if cerca.any() else 0.0
+        if "v" in pe:
+            Rd = vrd(rho) * 2 * dm / pe["r"]
+            filas.append((pe["v"] / Rd, pe["v"], Rd, pe["comb"],
+                          f"pilar «{a.nombre}» ({pz.pos}), a {_n(pe['r'])} m de la cara, β = {_n(pe['b'])}; {pe['suelo']}"))
+        if "v0" in pe:
+            filas0.append((pe["v0"] / vmax, pe["v0"], vmax, pe["comb0"], f"pilar «{a.nombre}» ({pz.pos})"))
+    if filas:
+        comp.append(zc._comp("punzonamiento", "Punzonamiento", "EN 1992-1-1 §6.4.4(2)", filas, "kPa"))
+    if filas0:
+        comp.append(zc._comp("biela", "Punzonamiento en la cara del pilar", "EN 1992-1-1 §6.4.5(3)", filas0, "kPa"))
+    if muros:
+        avisos.append("No se comprueba el punzonamiento en extremos y esquinas de muros: " + ", ".join(a.nombre for a in muros) + ".")
+    peor_cp = min((m["contacto"] for m in modelos if m["tipo"] == "ELS-cp"), default=1.0)
+    if peor_cp < 0.999:
+        avisos.append(f"En situación cuasipermanente la losa se despega en un {_n(100 * (1 - peor_cp), 0)} % de su planta.")
+    mapas = {f"M_{c[:3]}_{e}": Mu[c, e] for c, e in CARAS}
+    return comp, bases, refs, modelos, avisos, mapas
+
+
+# -------------------------------------------------------------- asientos
+def _asientos(l: Losa, z: Zapata, an: _Analisis, car: list[Comb]) -> tuple[list[Comprobacion], Optional[np.ndarray]]:
+    d1 = ("asiento", "Asiento máximo", "EN 1997-1 §6.6.2")
+    d2 = ("distorsion", "Distorsión entre apoyos", "EN 1997-1 §2.4.9 y Anexo H")
+    motivo = "" if car else "No hay combinaciones ELS-car."
+    if an.falta:
+        motivo = f"Falta el módulo E de: {', '.join(an.falta)}. El balasto no basta para estimar el asiento total."
+    if motivo:
+        return [zc._sin(*d1, motivo), zc._sin(*d2, motivo)], None
+    p = an.placa
+    s0 = zc.tension_efectiva(z, l.D)
+    N = p.interpolar([a.x for a in l.apoyos], [a.y for a in l.apoyos])
+    fil1, fil2, mapa = [], [], None
+    for c in car:
+        w, f, ok = an.resolver(an.elastico, c)
+        if not ok:
+            return [zc._sin(*d, f"No hay equilibrio con «{c.nombre}».") for d in (d1, d2)], None
+        # Asiento de la tensión neta: la parte que solo recomprime lo excavado se descuenta en proporción.
+        # La distorsión se toma con la tensión bruta, del lado de la seguridad.
+        neta = max(1 - s0 * l.Lx * l.Ly / f.sum(), 0.0)
+        s = p.T @ w * neta * 1e3
+        i = int(np.argmax(s))
+        if not fil1 or s[i] > max(x[1] for x in fil1):
+            mapa = s
+        fil1.append((max(s[i], 0) / l.asiento_limite, float(s[i]), l.asiento_limite, c.nombre,
+                     f"elástico, hasta {_n(an.prof, 1)} m bajo la losa, con la tensión neta ({_n(100 * neta, 0)} % de la bruta); sin consolidación"))
+        wa = N @ w
+        for i in range(len(l.apoyos)):
+            for j in range(i):
+                a, b = l.apoyos[i], l.apoyos[j]
+                L = math.hypot(a.x - b.x, a.y - b.y)
+                if L > 1e-6 and (inc := abs(wa[i] - wa[j])) > 0:
+                    fil2.append((inc / L * l.distorsion_limite, inc * 1e3, L * 1e3 / l.distorsion_limite, c.nombre,
+                                 f"entre «{b.nombre}» y «{a.nombre}», límite 1/{_n(l.distorsion_limite, 0)}, con la tensión bruta y el giro de conjunto"))
+    out = [zc._comp(*d1, fil1, "mm")]
+    if fil2:
+        out.append(zc._comp(*d2, fil2, "mm"))
+    return out, mapa
+
+
+def comprobar_losa(l: Losa) -> ResultadoLosa:
+    """Comprueba la losa con todas las combinaciones y modelos de terreno, y elige mallas y refuerzos."""
+    z = como_zapata(l)
+    combs = combinaciones(l)
+    zcomb = zc.generar(z)
+    comp = zc._geotecnia(z, [zc._Base(z, c) for c in zcomb["ELU"]], [zc._Base(z, c) for c in zcomb["ELS-car"]]) + _flotacion(l, z)
+    avisos: list[str] = []
+    r = ResultadoLosa(losa=l, comprobaciones=comp, n_combinaciones=sum(map(len, combs.values())))
+    an = _Analisis(l, z, combs)
+    asientos, mapa = _asientos(l, z, an, combs["ELS-car"])
+    comp += asientos
+    if not an.suelos:
+        motivo = f"Falta ks, o el módulo E de: {', '.join(an.falta)}."
+        comp += [zc._sin(k, t, "EN 1992-1-1", motivo) for k, t in (("flexion", "Flexión"), ("cortante", "Cortante"),
+                                                                    ("punzonamiento", "Punzonamiento"))]
+    else:
+        c2, bases, refs, modelos, av, mapas = _hormigon(l, an, combs)
+        comp += c2
+        avisos += av
+        if mapa is not None:
+            mapas["asiento"] = mapa
+        r.base_inferior, r.base_superior = bases.get("inferior"), bases.get("superior")
+        r.refuerzos, r.modelos = refs, modelos
+        r.mapas = {k: v.reshape(an.placa.ny, an.placa.nx).round(3).tolist() for k, v in mapas.items()}
+        r.elemento = (an.placa.dx, an.placa.dy)
+        if an.elastico is None:
+            avisos.append("Solo se usa el modelo de balasto, que no transmite asiento de unas zonas a otras: con carga uniforme da "
+                          "momento nulo. Da E en todos los estratos para añadir el medio elástico.")
+        lado = max(r.elemento)
+        if lado > 1.25 * min([min(a.bx, a.by) for a in l.apoyos if not a.es_muro] or [math.inf]) and l.malla is None:
+            avisos.append(f"Elementos de {_n(lado)} m, mayores que algún pilar: los picos de momento salen suavizados.")
+    if l.nivel_freatico is not None and l.nivel_freatico < l.D:
+        avisos.append("La losa queda bajo el nivel freático: la estanquidad y la fase de obra no se comprueban.")
+    if len({e.nombre for e in zc.estratos_influencia(z)}) > 1:
+        avisos.append("Hay varios estratos bajo la losa: el hundimiento se comprueba con cada uno como si fuera homogéneo y se toma el peor.")
+    r.avisos = avisos
+    r.comprobaciones = comp
+    return r
+
+
+def dimensionar_canto(l: Losa, h_max: float = 2.0, paso: float = 0.05) -> ResultadoLosa:
+    """Menor canto, desde el dado, que cumple. Lanza ``ValueError`` si no lo hay hasta ``h_max`` o si el canto no lo arregla."""
+    h, r = l.h, None
+    ajenas = {"vuelco", "excentricidad", "hundimiento", "q_adm", "deslizamiento", "asiento"}
+    while h <= h_max + 1e-9:
+        r = comprobar_losa(l.model_copy(update=dict(h=round(h, 3))))
+        falla = [c for c in r.comprobaciones if c.estado is Estado.NO_CUMPLE]
+        if not falla:
+            return r
+        malas = [c.nombre for c in falla if c.clave in ajenas]
+        if malas:
+            raise ValueError(f"con h = {h:g} m falla {malas[0]}, que no se arregla con más canto: cambia la planta o el apoyo")
+        h += paso
+    raise ValueError(f"ningún canto de hasta {h_max:g} m cumple (falla: {falla[0].nombre if r else 'canto inicial mayor'})")
+
+
+__all__ = ["comprobar_losa", "dimensionar_canto", "combinaciones", "resultante", "como_zapata", "mallado"]

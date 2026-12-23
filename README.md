@@ -78,6 +78,19 @@ print(r.estado, r.pilotaje.L, [a.texto for a in r.armados])
 open("pilotes.pdf", "wb").write(memoria_pilotes_pdf(r))
 ```
 
+## Losas de cimentación
+
+Losa rectangular con pilares y muros. Se arma con la envolvente de varios módulos de balasto y de un medio elástico por estratos. El ejemplo de la página web, desde Python:
+
+```python
+from foundationcalc.losas import comprobar_losa, memoria_losa_pdf
+from foundationcalc.losas.ejemplo import EJEMPLO
+
+r = comprobar_losa(EJEMPLO)
+print(r.estado, r.base_inferior, [z.texto for z in r.refuerzos])
+open("losa.pdf", "wb").write(memoria_losa_pdf(r))
+```
+
 ## Ejemplo
 
 Comprobación sísmica de una zapata de 4 × 4 × 0,8 m a 1,2 m de profundidad sobre arena (φ = 34°), con N = 990 kN, H = 100 kN y M = 200 kN·m:

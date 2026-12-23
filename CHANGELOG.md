@@ -14,12 +14,16 @@
 - **Pilotes con encepado (`foundationcalc.pilotes`)**, EN 1997-1 DA-2 con Anejo Nacional español: hundimiento a corto y largo
   plazo, bloque, arranque, rozamiento negativo, tope estructural, asiento, carga horizontal, armado del pilote y encepado de
   1, 2 o 4 pilotes; búsqueda de longitud, memoria PDF y página web.
+- **Losas de cimentación (`foundationcalc.losas`)**, EN 1997-1 DA-2 con Anejo Nacional español y EN 1992-1-1: placa sobre
+  balasto y sobre medio elástico estratificado, sin tracciones; hundimiento, subpresión (UPL), asiento, distorsión, mallas y
+  refuerzos, fisuración, cortante y punzonamiento; búsqueda de canto, memoria PDF y página web.
 - `pile_capacity_multi`: código `ES`, con γ = 1,55 y coeficiente de modelo 1,40.
 - `analysis.global_stability`: Bishop simplificado con búsqueda del círculo pésimo.
 - `CantileverWallDesigner.check().estado`: NO CUMPLE o INCOMPLETO, nunca CUMPLE; también en el PDF y el escritorio.
 
 ### Corregido
 
+- `analysis.mat_foundation`: un ciclo en el despegue se daba siempre por convergido, aunque quedaran muelles traccionados.
 - **`services.piles` y `/api/piles/axial`** trataban `layers_qu_kPa` (compresión simple) como cu y daban el doble de resistencia.
   **Cambia resultados**: ahora cu = qu/2; si el dato es cu, usa `layers_cu_kPa`. Tampoco se cuenta ya el terreno bajo la punta.
 - **Muro en ménsula (`CantileverWallDesigner`)**, errores del lado inseguro:

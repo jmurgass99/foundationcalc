@@ -59,6 +59,11 @@ def _page_pilotes():
     pagina()
 
 
+def _page_losa():
+    from foundationcalc.dashboard.losa_page import pagina
+    pagina()
+
+
 def _page_basement_wall():
     from foundationcalc.design.basement_wall import (
         BasementWallDesigner, BasementWallGeometry, BasementWallLoading,
@@ -312,6 +317,7 @@ PAGES = {
     "Zapata aislada (EC7/EC2)": _page_zapata,
     "Muro en ménsula (EC7/EC2)": _page_muro,
     "Pilotes (EC7/EC2)": _page_pilotes,
+    "Losa de cimentación (EC7/EC2)": _page_losa,
     "Basement wall": _page_basement_wall,
     "CPT-to-design": _page_cpt_pipeline,
     "Reverse design": _page_reverse_design,
