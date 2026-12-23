@@ -214,6 +214,22 @@ def test_13_el_momento_en_la_cara_del_pilar_no_depende_de_la_malla(monkeypatch):
     assert M(0.5 / 3) == pytest.approx(auto, rel=0.05)
 
 
+@pytest.mark.parametrize("x, y", [(3.5, 0.25), (0.6, 0.6)])
+def test_13_momento_en_pilar_de_borde_y_de_esquina(x, y, monkeypatch):
+    """Contra la losa entera con malla fina, sin la corrección local."""
+    monkeypatch.setattr(lc, "ELEMENTOS_MAX", 10 ** 4)
+
+    def M(malla):
+        l = Losa(Lx=7, Ly=6, h=1.1, D=1.1, ks=14000, variacion_ks=1, malla=malla, estratos=[arena(espesor=30, E=None)],
+                 apoyos=[Apoyo(nombre="A", x=x, y=y, bx=.5, by=.5)],
+                 hipotesis=[Hipotesis(nombre="G", tipo="G", cargas=[CargaApoyo(apoyo="A", N=2000)])])
+        return max(m["M_inf"] for m in comprobar_losa(l).modelos if m["tipo"] == "ELU")
+    auto = M(0.25)
+    monkeypatch.setattr(lc._Refino, "__call__", lambda self, a: np.zeros((len(lc._contorno(self.l, self.p, a)[0]), 3, 3)))
+    assert auto == pytest.approx(M(0.125), rel=0.04)
+    assert M(0.25) < 0.95 * auto
+
+
 def test_13_elementos_mucho_mayores_que_el_pilar_dejan_la_flexion_incompleta():
     l = Losa(Lx=10, Ly=8, h=.6, D=1, ks=2e4, variacion_ks=1, malla=1.0, estratos=[arena(espesor=20, E=None)],
              apoyos=[Apoyo(nombre="A", x=5, y=4, bx=.4, by=.4)], hipotesis=[Hipotesis(nombre="G", tipo="G", cargas=[CargaApoyo(apoyo="A", N=500)])])
