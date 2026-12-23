@@ -15,7 +15,7 @@ def zap(**k):
 
 
 def valores(r, giro=None):
-    return {giro(c.clave) if giro else c.clave: (c.estado, c.aprovechamiento) for c in r.comprobaciones}
+    return {giro(c.clave) if giro else c.clave: (c.estado, c.aprovechamiento or 0.0) for c in r.comprobaciones}
 
 
 def test_equivale_a_un_momento_en_el_terreno():

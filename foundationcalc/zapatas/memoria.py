@@ -8,7 +8,7 @@ from datetime import date
 from typing import Iterable, Union
 from xml.sax.saxutils import escape
 
-from reportlab.graphics.shapes import Drawing, Line, Rect, String
+from reportlab.graphics.shapes import Drawing, Line, PolyLine, Rect, String
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
@@ -144,7 +144,7 @@ def _zapata(r: Resultado) -> list:
     est = ParagraphStyle("e", parent=_H2, textColor=COLOR[r.estado], fontSize=12)
     s: list = [_p(f"Zapata {z.nombre}", _H1), _p(f"Resultado: {r.estado}", est), _croquis(r), Spacer(1, 4)]
     s += [_p(t) for t in (
-        f"Pilar {n(z.pilar_x)} × {n(z.pilar_y)} m" + (f", descentrado {n(z.exc_x)} m en X y {n(z.exc_y)} m en Y" if z.exc_x or z.exc_y else "") + f". Hormigón fck = {n(z.fck, 0)} MPa, acero fyk = {n(z.fyk, 0)} MPa, "
+        ("Viga" if z.viga else "Pilar") + f" {n(z.pilar_x)} × {n(z.pilar_y)} m" + (f", descentrado {n(z.exc_x)} m en X y {n(z.exc_y)} m en Y" if z.exc_x or z.exc_y else "") + f". Hormigón fck = {n(z.fck, 0)} MPa, acero fyk = {n(z.fyk, 0)} MPa, "
         f"recubrimiento {n(z.recubrimiento, 0)} mm.",
         f"Peso de zapata y relleno: {n(peso(z), 1)} kN. Subpresión en la base: {n(subpresion(z), 1)} kPa.",
         f"DA-2: γG = {n(g.gamma_G)}/{n(g.gamma_G_fav)} (terreno, AN/UNE-EN 1997-1) y {n(g.gamma_G_fav_hormigon)} (hormigón, {'CTE DB SE Tabla 4.1' if g.gamma_G_fav_hormigon == 0.8 else 'valor elegido'}); γQ = {n(g.gamma_Q)}; γR;v = {n(g.gamma_Rv)}; γR;h = {n(g.gamma_Rh)}; "
@@ -184,12 +184,13 @@ HIPOTESIS = (
     "Estabilidad global solo con talud declarado: Bishop simplificado en deformación plana (DA-3), con la cimentación como carga en su plano de "
     "apoyo. No se buscan superficies planas ni quebradas.",
     "Con el pilar descentrado, el punzonamiento toma en cada perímetro el momento de equilibrio respecto a su centro, como en las losas.",
+    "Una viga centradora solo se tiene en cuenta en su propio cálculo.",
     "Fisuración por cálculo directo de la abertura (§7.3.4) con el recubrimiento real.",
     "No se cuentan el empuje pasivo ni la cohesión efectiva frente al deslizamiento.",
     "El asiento es elástico: no incluye consolidación, fluencia ni la influencia de zapatas vecinas.",
     "Las cargas permanentes de distinto origen se mayoran por separado (EN 1990, nota 3 de la Tabla A1.2(B)). Sin origen declarado, van "
     "con el peso las que solo comprimen en vertical y las demás se toman independientes.",
-    "No se comprueban sismo, situaciones accidentales (EN 1990, 6.11), vigas centradoras, ni la unión pilar-zapata (esperas).",
+    "No se comprueban sismo, situaciones accidentales (EN 1990, 6.11) ni la unión pilar-zapata (esperas).",
 )
 
 
@@ -220,3 +221,72 @@ def _montar(s: list, proyecto: str, autor: str) -> bytes:
     SimpleDocTemplate(b, pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=15 * mm, bottomMargin=17 * mm,
                       title=f"Memoria de cimentación {proyecto}".strip(), author=autor).build(s, onFirstPage=marco, onLaterPages=marco)
     return b.getvalue()
+
+
+HIPOTESIS_CENTRADORA = (
+    "La viga cruza toda la zapata de medianería, que trabaja a flexión y cortante en el sentido perpendicular, con vuelos desde la cara de "
+    "la viga. Por eso no se comprueba punzonamiento en el pilar de medianería: esa carga entra en la viga como cortante, con cercos.",
+    "Dos hipótesis, y manda la peor. Reacciones centradas: reparto clásico por equilibrio. Elástica: zapatas rígidas con las rigideces de "
+    "Pais y Kausel (1988) sobre semiespacio, con el E del terreno de apoyo y con el doble, y viga con la mitad de su inercia bruta.",
+    "No se cuenta el apoyo del terreno bajo la viga, que en la obra puede aumentar su cortante si asienta con las zapatas.",
+    "La flexión de la viga junto al pilar interior se calcula como si ella sola llevara la reacción de esa zapata: queda del lado de la seguridad.",
+    "Cada zapata resiste su propio esfuerzo horizontal. La viga no se comprueba como tirante, a torsión ni frente a sismo.",
+)
+
+
+def _diagrama(s, bajo, alto, titulo: str, unidad: str) -> Drawing:
+    d = Drawing(170 * mm, 36 * mm)
+    x0, ancho, y0, y1 = 12 * mm, 146 * mm, 4 * mm, 30 * mm
+    lo, hi = min(min(bajo), 0.0), max(max(alto), 0.0)
+    ex, ey = ancho / (s[-1] - s[0]), (y1 - y0) / max(hi - lo, 1e-9)
+
+    def pt(x, v):
+        return x0 + (x - s[0]) * ex, y0 + (v - lo) * ey
+
+    for v in (bajo, alto):
+        d.add(PolyLine([c for x, y in list(zip(s, v))[::8] for c in pt(x, y)], strokeColor=AZUL, strokeWidth=0.8))
+    d.add(Line(*pt(s[0], 0), *pt(s[-1], 0), strokeColor=colors.grey, strokeWidth=0.5))
+    d.add(String(x0, 32 * mm, f"{titulo}: de {n(lo, 0)} a {n(hi, 0)} {unidad}", fontName="Helvetica", fontSize=7.5))
+    return d
+
+
+def _croquis_centradora(c) -> Drawing:
+    d = Drawing(170 * mm, 40 * mm)
+    m, i = c.medianera, c.interior
+    ini, fin = c.e - c.lado(m) / 2, c.c2 + c.lado(i) / 2
+    e = min(150 / (fin - ini), 26 / (max(m.D, c.h) + 0.3)) * mm
+    x0, y0 = 8 * mm, 9 * mm
+    trazo = dict(strokeColor=colors.black, strokeWidth=0.8)
+    alto = max(m.D, c.h) + 0.3
+    for z, centro, eje in ((m, c.e, 0.0), (i, c.c2, c.L)):
+        d.add(Rect(x0 + (centro - c.lado(z) / 2 - ini) * e, y0, c.lado(z) * e, z.h * e, fillColor=None, **trazo))
+        d.add(Rect(x0 + (eje - c.pilar(z) / 2 - ini) * e, y0 + c.h * e, c.pilar(z) * e, (alto - c.h) * e, fillColor=colors.lightgrey, **trazo))
+    d.add(Rect(x0, y0, (c.L + c.pilar(i) / 2 - ini) * e, c.h * e, fillColor=None, strokeColor=AZUL, strokeWidth=1.2))
+    d.add(String(x0, y0 - 9, f"Alzado: L = {n(c.L)} m entre pilares, viga de {n(c.b)} × {n(c.h)} m", fontName="Helvetica", fontSize=7))
+    return d
+
+
+def memoria_centradora_pdf(r, proyecto: str = "", autor: str = "") -> bytes:
+    """Memoria de una viga centradora con sus dos zapatas (``ResultadoCentradora``)."""
+    c = r.datos
+    s: list = [_p(f"Viga centradora {c.nombre}", _H1), _p(f"Resultado: {r.estado}", ParagraphStyle("e", parent=_H2, textColor=COLOR[r.estado], fontSize=12)),
+               _croquis_centradora(c),
+               _p(f"Según {c.eje.upper()}. Excentricidad del pilar de medianería: {n(c.e)} m. Zapatas de {n(c.medianera.Lx)} × {n(c.medianera.Ly)} × {n(c.medianera.h)} m "
+                  f"y {n(c.interior.Lx)} × {n(c.interior.Ly)} × {n(c.interior.h)} m. Recubrimiento de la viga: {n(c.recubrimiento, 0)} mm."),
+               _p(f"Armado de la viga: {r.superior.texto} arriba, {r.inferior.texto} abajo, {r.cercos.texto}."),
+               _p("Esfuerzos característicos en los pilares", _H2),
+               _tabla(["Pilar", "Acción", "Tipo", "N (kN)", "Mx (kN·m)", "My (kN·m)", "Vx (kN)", "Vy (kN)"],
+                      [[p, a.nombre, a.tipo, *(n(getattr(a, k), 1) for k in ("N", "Mx", "My", "Vx", "Vy"))]
+                       for p, z in (("Medianería", c.medianera), ("Interior", c.interior)) for a in z.acciones], [28, 34, 14, 20, 20, 20, 19, 19]),
+               _p("Reacciones características en las zapatas, sin su peso ni el relleno", _H2),
+               _tabla(["Hipótesis", "Acción", "R1 (kN)", "M1 (kN·m)", "R2 (kN)", "M2 (kN·m)"],
+                      [[f["hipotesis"], f["accion"], n(f["R1"], 1), n(f["M1"], 1), n(f["R2"], 1), n(f["M2"], 1)] for f in r.reacciones], [44, 38, 23, 23, 23, 23]),
+               _p("Envolvente ELU de la viga", _H2), _diagrama(r.s, *r.M, "Momento, positivo si tracciona abajo", "kN·m"),
+               _diagrama(r.s, *r.V, "Cortante", "kN"),
+               _p("Comprobaciones de la viga", _H2), _tabla_comprobaciones(r.comprobaciones)]
+    s += [_p("• " + a) for a in r.avisos]
+    for t, z in (("Zapata de medianería", r.medianera), ("Zapata interior", r.interior)):
+        s += [PageBreak(), _p(f"{t}, con las reacciones que le deja la viga. Las tablas de esfuerzos son las equivalentes de una de las hipótesis; "
+                              "cada comprobación es la peor de todas."), *_zapata(z)]
+    s.append(KeepTogether([_p("Hipótesis y límites", _H2), *[_p("• " + t) for t in HIPOTESIS_CENTRADORA + tuple(h for h in HIPOTESIS if "centradora" not in h)]]))
+    return _montar(s, proyecto, autor)

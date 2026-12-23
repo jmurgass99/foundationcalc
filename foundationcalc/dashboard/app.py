@@ -313,8 +313,14 @@ def _page_zapata():
     pagina()
 
 
+def _page_centradora():
+    from foundationcalc.dashboard.centradora_page import pagina
+    pagina()
+
+
 PAGES = {
     "Zapata aislada (EC7/EC2)": _page_zapata,
+    "Viga centradora (EC7/EC2)": _page_centradora,
     "Muro en ménsula (EC7/EC2)": _page_muro,
     "Pilotes (EC7/EC2)": _page_pilotes,
     "Losa de cimentación (EC7/EC2)": _page_losa,

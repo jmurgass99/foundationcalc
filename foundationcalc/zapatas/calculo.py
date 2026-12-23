@@ -678,6 +678,9 @@ def _hormigon(z: Zapata, elu: list[_Base], cp: list[_Base]) -> tuple[list[Compro
             avisos.append(f"Tracción en la cara superior según {E}: hace falta {sup.texto} arriba "
                           f"(M = {eje.M_neg:.0f} kN·m).")
 
+    if z.viga:                                  # no llega un pilar, sino una viga corrida: no hay perímetro crítico
+        return comp, armados, avisos
+
     # Punzonamiento
     dm = (ejes[0].d(puestos[0].diametro) + ejes[1].d(puestos[1].diametro)) / 2
     rho_x = armados[0].As / (z.Ly * ejes[0].d(puestos[0].diametro) * 1e6)
@@ -777,7 +780,7 @@ def _comprobar(z: Zapata, con_global: bool = True) -> Resultado:
     if vuelo_max > 3 * z.h:
         avisos.append(f"Vuelo de {_n(vuelo_max)} m, más de 3 cantos: la hipótesis de zapata rígida no es fiable.")
     if z.exc_x or z.exc_y:
-        avisos.append("Pilar descentrado: se calcula la zapata sola, sin viga centradora ni ayuda del pilar o del forjado. No se comprueba el giro "
+        avisos.append("Pilar descentrado: se calcula la zapata sola, sin ayuda del pilar o del forjado. No se comprueba el giro "
                       "de la zapata, ni la torsión y la concentración de esfuerzos junto al pilar.")
     if z.D < z.h:
         avisos.append("La zapata sobresale del terreno (D < h).")
