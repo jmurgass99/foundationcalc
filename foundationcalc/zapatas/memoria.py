@@ -138,7 +138,8 @@ def _zapata(r: Resultado) -> list:
                     [[e.nombre, n(e.espesor), n(e.gamma, 1), n(e.gamma_sat, 1), n(e.phi, 1), n(e.c, 1), n(e.cu, 1), n(e.E, 1)]
                      for e in z.estratos], [38, 20, 20, 18, 18, 20, 20, 20]))
     s.append(_p(f"Nivel freático: {'no hay' if z.nivel_freatico is None else n(z.nivel_freatico) + ' m'}. "
-                f"Tensión admisible del estudio: {'no se da' if z.q_adm is None else n(z.q_adm, 0) + ' kPa (bruta)'}."))
+                f"Tensión admisible del estudio: {'no se da' if z.q_adm is None else n(z.q_adm, 0) + ' kPa (bruta)'}. "
+                f"Resistencia característica q_Rk: {'no se da' if z.q_Rk is None else n(z.q_Rk, 0) + ' kPa'}."))
     s.append(_p("Esfuerzos en la base del pilar", _H2))
     filas = [[a.nombre, a.tipo, "/".join(n(p, 1) for p in a.psis) if a.tipo == "Q" else "-", a.grupo or "-",
               n(a.N, 1), n(a.Mx, 1), n(a.My, 1), n(a.Vx, 1), n(a.Vy, 1)] for a in z.acciones] or [

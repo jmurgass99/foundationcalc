@@ -57,6 +57,22 @@ class Hipotesis(_Base):
         return self.psi if self.psi is not None else PSI[self.categoria]
 
 
+class ZonaBalasto(_Base):
+    """Rectángulo de la losa con su propio módulo de balasto."""
+
+    x0: float = Field(..., ge=0)
+    x1: float
+    y0: float = Field(..., ge=0)
+    y1: float
+    ks: float = Field(..., gt=0, description="kN/m³")
+
+    @model_validator(mode="after")
+    def _orden(self):
+        if self.x1 <= self.x0 or self.y1 <= self.y0:
+            raise ValueError("zona de balasto sin superficie: x1 e y1 deben ser mayores que x0 e y0")
+        return self
+
+
 class Losa(_Base):
     """Losa rectangular de canto constante."""
 
@@ -70,9 +86,14 @@ class Losa(_Base):
     estratos: list[Estrato] = Field(..., min_length=1)
     nivel_freatico: Optional[float] = Field(None, ge=0)
     q_adm: Optional[float] = Field(None, gt=0, description="Tensión admisible BRUTA del estudio geotécnico (kPa)")
+    q_Rk: Optional[float] = Field(
+        None, gt=0, description="Resistencia CARACTERÍSTICA al hundimiento del estudio geotécnico (kPa), sin coeficientes; "
+                                "se divide por γR;v y se compara en ELU. No es la tensión admisible")
     ks: Optional[float] = Field(None, gt=0, description="Módulo de balasto (kN/m³) YA corregido al tamaño de la losa; "
                                                         "no el de la placa de 30 cm")
     variacion_ks: float = Field(2.0, ge=1, description="El armado cubre ks/variación, ks y ks·variación")
+    zonas_ks: list[ZonaBalasto] = Field(default_factory=list, description="Zonas con otro balasto; fuera de ellas vale ks. "
+                                                                          "Si se solapan, manda la última")
     fck: float = Field(30.0, ge=20, le=50)
     fyk: float = Field(500.0, ge=400, le=600)
     recubrimiento: float = Field(50.0, ge=20, description="mm")
@@ -114,6 +135,11 @@ class Losa(_Base):
             for c in h.cargas:
                 if c.apoyo not in nombres:
                     raise ValueError(f"hipótesis «{h.nombre}»: no existe el apoyo «{c.apoyo}»")
+        if self.zonas_ks and self.ks is None:
+            raise ValueError("hay zonas de balasto pero falta ks, el del resto de la losa")
+        for zb in self.zonas_ks:
+            if zb.x1 > self.Lx + 1e-9 or zb.y1 > self.Ly + 1e-9:
+                raise ValueError("una zona de balasto se sale de la losa")
         if self.nivel_freatico is not None:
             z = 0.0
             for i, e in enumerate(self.estratos):

@@ -146,8 +146,9 @@ class Suelo:
         self.H = (self.H + self.H.T) / 2
 
     @classmethod
-    def balasto(cls, nombre: str, placa: Placa, ks: float) -> "Suelo":
-        return cls(nombre, placa, np.eye(placa.ne) * ks * placa.a)
+    def balasto(cls, nombre: str, placa: Placa, ks) -> "Suelo":
+        """``ks``: un valor, o uno por elemento."""
+        return cls(nombre, placa, np.diag(np.broadcast_to(np.asarray(ks, float), placa.ne) * placa.a))
 
     @classmethod
     def elastico(cls, nombre: str, placa: Placa, F: np.ndarray) -> "Suelo":

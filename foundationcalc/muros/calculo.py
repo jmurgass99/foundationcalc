@@ -82,7 +82,17 @@ def _geotecnia(m: Muro) -> list[Comprobacion]:
                 filas.append((r.bearing_utilization, r.bearing_q_Ed, r.bearing_q_Rd, m.enfoque,
                               f"{e.nombre}, {'con' if drenado else 'sin'} drenaje; B' = {_n(max(b, 0))} m"))
         techo += e.espesor
-    out.append(_sin(*datos, f"Falta φ' o cu en: {', '.join(sin)}.") if sin else _comp(*datos, filas, "kPa"))
+    if not sin:
+        out.append(_comp(*datos, filas, "kPa"))
+    elif m.q_Rk is None:
+        out.append(_sin(*datos, f"Falta φ' o cu en: {', '.join(sin)}. Tampoco hay q_Rk."))
+    if m.q_Rk is not None:
+        gR, filas = m.coeficientes.gamma_Rv, []
+        for a in casos:
+            b = m.B - 2 * abs(a.e_x)
+            q = a.V_d / b if b > 0 and a.V_d > 0 else math.inf
+            filas.append((q * gR / m.q_Rk, q, m.q_Rk / gR, "DA2", f"V/B' en ELU; q_Rk dividida por {_n(gR)}; B' = {_n(max(b, 0))} m"))
+        out.append(_comp("q_Rk", "Hundimiento con q_Rk del estudio", "EN 1997-1 §6.5.2", filas, "kPa"))
 
     datos = ("deslizamiento", "Deslizamiento", "EN 1997-1 §6.5.3")
     filas = []

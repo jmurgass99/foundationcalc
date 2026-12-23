@@ -139,6 +139,9 @@ class Zapata(_Base):
     nivel_freatico: Optional[float] = Field(None, ge=0, description="Profundidad desde la superficie")
     q_adm: Optional[float] = Field(
         None, gt=0, description="Tensión admisible BRUTA del estudio geotécnico (kPa), para cuando no hay φ', c' o cu")
+    q_Rk: Optional[float] = Field(
+        None, gt=0, description="Resistencia CARACTERÍSTICA al hundimiento del estudio geotécnico (kPa), sin coeficientes; "
+                                "se divide por γR;v y se compara en ELU. No es la tensión admisible")
     acciones: list[Accion] = Field(default_factory=list)
     combinaciones: list[CombinacionDirecta] = Field(default_factory=list)
     hormigonada_in_situ: bool = Field(True, description="True: δ = φ'. False (prefabricada lisa): δ = 2/3 φ'")

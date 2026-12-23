@@ -41,6 +41,8 @@ def _datos(b: Muro, v: int) -> dict:
     num(c[0], "Agua en el trasdós (m)", "agua_trasdos", 0.1, help="Sobre el plano de apoyo; 0 = trasdós drenado")
     num(c[1], "Agua delante (m)", "agua_delante", 0.1, help="Sobre el plano de apoyo")
     num(c[2], "Freático bajo la base (m)", "freatico_bajo_base", 0.1, help="Solo con el trasdós drenado; vacío si no hay")
+    num(st, "Resistencia característica al hundimiento q_Rk (kPa)", "q_Rk", 10.0,
+        help="Del estudio geotécnico, sin coeficientes: se divide por γR;v y se compara en ELU. No es la tensión admisible")
 
     st.markdown("**Terreno** (kN/m³, grados, kPa; E en MPa). La primera fila es el relleno del trasdós; las demás, los "
                 "estratos desde el plano de apoyo hacia abajo. Lo que dejes vacío no se comprueba.")

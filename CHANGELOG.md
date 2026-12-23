@@ -17,6 +17,10 @@
 - **Losas de cimentación (`foundationcalc.losas`)**, EN 1997-1 DA-2 con Anejo Nacional español y EN 1992-1-1: placa sobre
   balasto y sobre medio elástico estratificado, sin tracciones; hundimiento, subpresión (UPL), asiento, distorsión, mallas y
   refuerzos, fisuración, cortante y punzonamiento; búsqueda de canto, memoria PDF y página web.
+- `q_Rk` en `zapatas`, `muros` y `losas`: resistencia característica al hundimiento del estudio geotécnico, comprobada en ELU con γR;v.
+  Antes solo cabía `q_adm`, que se compara en ELS.
+- `losas`: `zonas_ks`, rectángulos con otro módulo de balasto.
+- Contraste con ejemplos publicados de zapata, muro y pilotes (`tests/test_contraste_publicado.py`).
 - `pile_capacity_multi`: código `ES`, con γ = 1,55 y coeficiente de modelo 1,40.
 - `analysis.global_stability`: Bishop simplificado con búsqueda del círculo pésimo.
 - `CantileverWallDesigner.check().estado`: NO CUMPLE o INCOMPLETO, nunca CUMPLE; también en el PDF y el escritorio.

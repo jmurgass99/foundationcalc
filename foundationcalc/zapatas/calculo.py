@@ -255,8 +255,14 @@ def _geotecnia(z: Zapata, elu: list[_Base], car: list[_Base]) -> list[Comprobaci
                                   f"{e.nombre}, {'drenado' if dren else 'sin drenaje'}; "
                                   f"B'×L' = {_n(r['B'])}×{_n(r['L'])} m"))
         out.append(_comp(*datos, filas, "kN"))
-    elif z.q_adm is None:
-        out.append(_sin(*datos, f"Falta φ' o cu en: {', '.join(sin_datos)}. Tampoco hay tensión admisible."))
+    elif z.q_adm is None and z.q_Rk is None:
+        out.append(_sin(*datos, f"Falta φ' o cu en: {', '.join(sin_datos)}. Tampoco hay q_Rk ni tensión admisible."))
+    if z.q_Rk is not None:
+        filas = []
+        for b in elu:
+            q = b.V / math.prod(pr.area_eficaz(b.ex, b.ey, z.Lx, z.Ly)) if b.dentro else math.inf
+            filas.append((q * g.gamma_Rv / z.q_Rk, q, z.q_Rk / g.gamma_Rv, b.c.nombre, f"V/A' en ELU; q_Rk dividida por {_n(g.gamma_Rv)}"))
+        out.append(_comp("q_Rk", "Hundimiento con q_Rk del estudio", "EN 1997-1 §6.5.2", filas, "kPa"))
     if z.q_adm is not None:
         dq = ("q_adm", "Tensión admisible", "Estudio geotécnico, σ = V/A'")
         filas = []

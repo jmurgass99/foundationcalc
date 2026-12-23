@@ -86,7 +86,7 @@ def como_zapata(l: Losa) -> Zapata:
             acc.append(Accion(nombre=h.nombre, tipo=h.tipo, categoria=h.categoria, psi=h.psi, grupo=h.grupo, **resultante(l, i)))
     return Zapata(nombre=l.nombre, Lx=l.Lx, Ly=l.Ly, h=l.h, D=l.D, pilar_x=lado, pilar_y=lado, fck=l.fck, fyk=l.fyk,
                   recubrimiento=l.recubrimiento, gamma_hormigon=l.gamma_hormigon, gamma_relleno=0.0, estratos=l.estratos,
-                  nivel_freatico=l.nivel_freatico, q_adm=l.q_adm, acciones=acc, combinaciones=comb,
+                  nivel_freatico=l.nivel_freatico, q_adm=l.q_adm, q_Rk=l.q_Rk, acciones=acc, combinaciones=comb,
                   hormigonada_in_situ=l.hormigonada_in_situ, wk_max=l.wk_max, coeficientes=l.coeficientes)
 
 
@@ -118,6 +118,17 @@ def mallado(l: Losa) -> tuple[int, int]:
     lado = l.malla or max(min(min(min(a.bx, a.by) for a in l.apoyos), l.h, min(l.Lx, l.Ly) / 8), 0.2)
     lado = max(lado, math.sqrt(l.Lx * l.Ly / ELEMENTOS_MAX))
     return max(math.ceil(l.Lx / lado - 1e-9), 4), max(math.ceil(l.Ly / lado - 1e-9), 4)
+
+
+def balasto_relativo(l: Losa, p: Placa) -> np.ndarray:
+    """Balasto de cada elemento dividido por ``ks``, ponderado por la superficie que ocupa cada zona."""
+    n = 10
+    x = (np.arange(p.nx * n) + 0.5) * p.dx / n
+    y = (np.arange(p.ny * n) + 0.5) * p.dy / n
+    r = np.ones((y.size, x.size))
+    for z in l.zonas_ks:
+        r[np.ix_((y > z.y0) & (y < z.y1), (x > z.x0) & (x < z.x1))] = z.ks / l.ks
+    return r.reshape(p.ny, n, p.nx, n).mean(axis=(1, 3)).ravel()
 
 
 def capas_elasticas(l: Losa, z: Zapata, q: float) -> tuple[list[tuple[float, float, float]], list[str]]:
@@ -163,8 +174,10 @@ class _Analisis:
         self.suelos: list[Suelo] = []
         if l.ks is not None:
             v = l.variacion_ks
+            rel = balasto_relativo(l, p)
+            sufijo = " y zonas" if l.zonas_ks else ""
             for k in dict.fromkeys((l.ks / v, l.ks, l.ks * v)):
-                self.suelos.append(Suelo.balasto(f"balasto {_n(k / 1e3, 1)} MN/m³", p, k))
+                self.suelos.append(Suelo.balasto(f"balasto {_n(k / 1e3, 1)} MN/m³{sufijo}", p, k * rel))
         car = combs["ELS-car"] or combs["ELU"]
         q = max(float(self._coef(c) @ self.F.sum(axis=0)) for c in car) / (l.Lx * l.Ly)
         capas, self.falta = capas_elasticas(l, z, q)
@@ -610,7 +623,7 @@ def comprobar_losa(l: Losa) -> ResultadoLosa:
 def dimensionar_canto(l: Losa, h_max: float = 2.0, paso: float = 0.05) -> ResultadoLosa:
     """Menor canto, desde el dado, que cumple. Lanza ``ValueError`` si no lo hay hasta ``h_max`` o si el canto no lo arregla."""
     h, r = l.h, None
-    ajenas = {"vuelco", "excentricidad", "hundimiento", "q_adm", "deslizamiento", "asiento"}
+    ajenas = {"vuelco", "excentricidad", "hundimiento", "q_adm", "q_Rk", "deslizamiento", "asiento"}
     while h <= h_max + 1e-9:
         r = comprobar_losa(l.model_copy(update=dict(h=round(h, 3))))
         falla = [c for c in r.comprobaciones if c.estado is Estado.NO_CUMPLE]

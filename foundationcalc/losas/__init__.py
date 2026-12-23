@@ -3,7 +3,7 @@
 from ..zapatas.modelo import Armado, Coeficientes, Estrato
 from .calculo import comprobar_losa, dimensionar_canto
 from .memoria import memoria_losa_pdf
-from .modelo import Apoyo, CargaApoyo, Hipotesis, Losa, ResultadoLosa
+from .modelo import Apoyo, CargaApoyo, Hipotesis, Losa, ResultadoLosa, ZonaBalasto
 
-__all__ = ["Apoyo", "Armado", "CargaApoyo", "Coeficientes", "Estrato", "Hipotesis", "Losa", "ResultadoLosa",
+__all__ = ["Apoyo", "Armado", "CargaApoyo", "Coeficientes", "Estrato", "Hipotesis", "Losa", "ResultadoLosa", "ZonaBalasto",
            "comprobar_losa", "dimensionar_canto", "memoria_losa_pdf"]

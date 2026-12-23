@@ -48,6 +48,9 @@ class Muro(_Base):
     psi2: float = Field(0.6, ge=0, le=1, description="ψ2 de la sobrecarga, para fisuración")
     relleno: Estrato
     estratos: list[Estrato] = Field(..., min_length=1)
+    q_Rk: Optional[float] = Field(
+        None, gt=0, description="Resistencia CARACTERÍSTICA al hundimiento del estudio geotécnico (kPa), sin coeficientes; "
+                                "se divide por γR;v y se compara en ELU. No es la tensión admisible")
     agua_trasdos: float = Field(0.0, ge=0, description="Nivel sobre el plano de apoyo; 0 = trasdós drenado")
     agua_delante: float = Field(0.0, ge=0)
     freatico_bajo_base: Optional[float] = Field(

@@ -36,6 +36,13 @@ def _datos(b: Losa, v: int) -> dict:
     num(c[2], "Variación de ks (×/÷)", "variacion_ks", 0.5, help="El armado cubre ks/variación, ks y ks·variación")
     num(c[3], "Tensión admisible bruta (kPa)", "q_adm", 10.0, help="Solo si el estudio no da φ', c' o cu")
 
+    num(st, "Resistencia característica al hundimiento q_Rk (kPa)", "q_Rk", 10.0,
+        help="Sin coeficientes: se divide por γR;v y se compara en ELU. No es la tensión admisible")
+    with st.expander("Zonas con otro balasto", expanded=bool(b.zonas_ks)):
+        cols = ["x0", "x1", "y0", "y1", "ks"]
+        zk = pd.DataFrame([z.model_dump() for z in b.zonas_ks], columns=cols).astype(float)
+        d["zonas_ks"] = _filas(st.data_editor(zk, num_rows="dynamic", width="stretch", key=f"los_zk{v}"))
+
     st.markdown("**Pilares y muros**: centro medido desde la esquina inferior izquierda, y lados (m)")
     ap = pd.DataFrame([a.model_dump() for a in b.apoyos])
     d["apoyos"] = _filas(st.data_editor(ap, num_rows="dynamic", width="stretch", key=f"los_ap{v}", height=220))

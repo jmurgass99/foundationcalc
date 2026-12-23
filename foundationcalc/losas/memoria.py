@@ -106,7 +106,9 @@ def _losa(r: ResultadoLosa) -> list:
         f"fyk = {n(l.fyk, 0)} MPa, recubrimiento {n(l.recubrimiento, 0)} mm.",
         f"Peso propio {n(peso(z), 0)} kN. " + ("Sin freático." if l.nivel_freatico is None else
                                                f"Freático a {n(l.nivel_freatico)} m; subpresión {n(subpresion(z), 1)} kPa."),
-        ("Sin módulo de balasto." if l.ks is None else f"Balasto de la losa ks = {n(l.ks / 1e3, 1)} MN/m³, con variación ×/÷ {n(l.variacion_ks, 1)}.")
+        ("Sin módulo de balasto." if l.ks is None else f"Balasto de la losa ks = {n(l.ks / 1e3, 1)} MN/m³, con variación ×/÷ {n(l.variacion_ks, 1)}."
+         + "".join(f" Zona x {n(z.x0)} a {n(z.x1)}, y {n(z.y0)} a {n(z.y1)} m: {n(z.ks / 1e3, 1)} MN/m³." for z in l.zonas_ks))
+        + ("" if l.q_Rk is None else f" Resistencia característica q_Rk = {n(l.q_Rk, 0)} kPa.")
         + (f" Elementos de {n(r.elemento[0])} × {n(r.elemento[1])} m." if r.elemento else ""),
         f"DA-2: γG = {n(g.gamma_G)}/{n(g.gamma_G_fav)}; γQ = {n(g.gamma_Q)}; γR;v = {n(g.gamma_Rv)}; γR;h = {n(g.gamma_Rh)}; "
         f"γc = {n(g.gamma_c)}; γs = {n(g.gamma_s)}. UPL: {n(l.upl_G_dst)}/{n(l.upl_G_stb)}.")]

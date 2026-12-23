@@ -86,6 +86,8 @@ def _datos(base: Zapata, v: int) -> dict:
         d["q_adm"] = num(c[2], "Tensión admisible bruta (kPa)", base.q_adm, 10.0,
                          help="Solo si el estudio geotécnico la da; se comprueba en ELS además del hundimiento")
         d["hormigonada_in_situ"] = c[3].checkbox("Hormigonada in situ (δ = φ')", base.hormigonada_in_situ, key=f"insitu{v}")
+        d["q_Rk"] = num(st, "Resistencia característica al hundimiento q_Rk (kPa)", base.q_Rk, 10.0,
+                        help="Sin coeficientes: se divide por γR;v y se compara en ELU. No es la tensión admisible")
         g = base.coeficientes.model_dump()
         etiquetas = {"gamma_G": "γG", "gamma_G_fav": "γG favorable", "gamma_Q": "γQ", "gamma_Rv": "γR;v hundimiento",
                      "gamma_Rh": "γR;h deslizamiento", "equ_G_dst": "EQU γG,dst", "equ_G_stb": "EQU γG,stb",

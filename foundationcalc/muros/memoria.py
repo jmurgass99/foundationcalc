@@ -83,6 +83,8 @@ def _muro(r: ResultadoMuro) -> list:
         f"γR;e = {n(g.gamma_Re)}; γc = {n(g.gamma_c)}; γs = {n(g.gamma_s)}. EQU: {n(g.equ_G_dst)}/{n(g.equ_G_stb)}/{n(g.equ_Q_dst)}. "
         f"Estabilidad global (DA-3): γM = {n(g.gamma_M_global)}; γQ = {n(g.gamma_Q_global)}.")]
     s.append(_p("Terreno", _H2))
+    if m.q_Rk is not None:
+        s.append(_p(f"Resistencia característica al hundimiento del estudio: q_Rk = {n(m.q_Rk, 0)} kPa."))
     s.append(_tabla(["Estrato", "Espesor (m)", "γ (kN/m³)", "γsat", "φ' (°)", "c' (kPa)", "cu (kPa)", "E (MPa)"],
                     [[nombre, esp, n(e.gamma, 1), n(e.gamma_sat, 1), n(e.phi, 1), n(e.c, 1), n(e.cu, 1), n(e.E, 1)]
                      for nombre, esp, e in [(f"Relleno: {m.relleno.nombre}", "-", m.relleno)]
