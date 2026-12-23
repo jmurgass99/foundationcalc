@@ -9,7 +9,7 @@
 - UPCT, libro de problemas de cimentaciones (ISBN 978-84-17853-53-2), problemas 43 y 45: pilote en arena y reparto en encepado.
 - UPCT OCW, tema 22, y Structville: encepados de dos pilotes por bielas y tirantes.
 - UPC, tesis de máster (upcommons, capítulo 5, apartado 5.7): losa de 39,5 × 39,5 m con cuatro pilares, a mano.
-- SOFiSTiK, *DCE-EN31*: perímetro y resistencia en un pilar de borde de forjado.
+- SOFiSTiK, *DCE-EN31*: perímetro crítico en un pilar de borde de forjado.
 - CTE DB SE-C Anejo F: factores de talud.
 """
 
