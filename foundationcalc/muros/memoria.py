@@ -63,7 +63,7 @@ HIPOTESIS = (
     "Estabilidad global con círculos (Bishop simplificado) que pasan bajo toda la zapata y, con talud delante, también por el talud solo. No se buscan superficies planas "
     "ni quebradas por capas débiles.",
     "Asiento elástico con las tensiones de Boussinesq, incluido el relleno nuevo hasta cuatro alturas detrás; sin consolidación.",
-    "El armado del alzado es constante en altura. No se comprueban sismo, situaciones accidentales (EN 1990, 6.11), empuje de compactación, rasante en la junta "
+    "El armado del alzado es constante en altura. El sismo solo se comprueba si se pide. No se comprueban situaciones accidentales (EN 1990, 6.11), empuje de compactación, rasante en la junta "
     "alzado-zapata, retracción y temperatura más allá de la cuantía mínima, ni sifonamiento.",
 )
 
@@ -85,6 +85,11 @@ def _muro(r: ResultadoMuro) -> list:
         f"{m.enfoque}: γG = {n(g.gamma_G)}/{n(g.gamma_G_fav)} (terreno, AN/UNE-EN 1997-1) y {n(g.gamma_G_fav_hormigon)} (hormigón, {'CTE DB SE Tabla 4.1' if g.gamma_G_fav_hormigon == 0.8 else 'valor elegido'}); γQ = {n(g.gamma_Q)}; γR;v = {n(g.gamma_Rv)}; γR;h = {n(g.gamma_Rh)}; "
         f"γR;e = {n(g.gamma_Re)}; γc = {n(g.gamma_c)}; γs = {n(g.gamma_s)}. EQU: {n(g.equ_G_dst)}/{n(g.equ_G_stb)}/{n(g.equ_Q_dst)}. "
         f"Estabilidad global (DA-3): γM = {n(g.gamma_M_global)}; γQ = {n(g.gamma_Q_global)}.")]
+    if m.sismo:
+        q = m.sismo
+        s.append(_p(f"Sismo: ag/g = {n(q.ag, 3)}, S = {n(q.S)}, r = {n(q.r)}, kh = {n(q.kh, 3)}, kv = ±{n(q.kv_kh * q.kh, 3)}; γφ' = {n(q.gamma_phi)}, γcu = {n(q.gamma_cu)}, "
+                    "acciones sin mayorar. Empuje de Mononobe-Okabe (EN 1998-5, Anexo E): la parte estática a un tercio de la altura y el incremento a la mitad, "
+                    "más la inercia del muro y de las tierras sobre el talón. Sin empuje pasivo ni cohesión del relleno."))
     s.append(_p("Terreno", _H2))
     t = m.talud_frontal
     s.append(_p("Terreno de delante: " + ("horizontal." if t is None else

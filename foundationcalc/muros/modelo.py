@@ -30,6 +30,23 @@ class CoeficientesMuro(Coeficientes):
         return cls() if uso == "edificacion" else cls(gamma_Rv=1.85, gamma_M_global=1.50)
 
 
+class SismoMuro(_Base):
+    """Situación sísmica del muro, EN 1998-5 §7.3.2."""
+
+    norma: Literal["EN 1998-5"] = Field("EN 1998-5", description="Preparado para añadir otras")
+    ag: float = Field(..., gt=0, lt=1, description="a_g/g: aceleración de cálculo en roca, con el factor de importancia")
+    S: float = Field(..., ge=1, le=2, description="Coeficiente de suelo")
+    r: float = Field(1.0, ge=1, le=2, description="Reducción de kh, Tabla 7.1: 1 en muros de hormigón que trabajan a flexión")
+    kv_kh: float = Field(0.5, ge=0, le=0.5, description="kv/kh: 0,50 si a_vg/a_g > 0,6; 0,33 si no (§7.3.2.2(4))")
+    licuefaccion_descartada: bool = Field(False, description="True si un estudio la ha descartado")
+    gamma_phi: float = Field(1.25, ge=1, description="De tan φ' y c', valor recomendado de EN 1998-5 §3.1")
+    gamma_cu: float = Field(1.40, ge=1, description="De cu, valor recomendado de EN 1998-5 §3.1")
+
+    @property
+    def kh(self) -> float:
+        return self.ag * self.S / self.r
+
+
 class Muro(_Base):
     """Muro en ménsula en T. Los estratos se cuentan desde el plano de apoyo hacia abajo."""
 
@@ -72,6 +89,7 @@ class Muro(_Base):
     armado_alzado: Optional[Armado] = Field(None, description="Vacío = lo elige el programa")
     armado_superior: Optional[Armado] = None
     armado_inferior: Optional[Armado] = None
+    sismo: Optional[SismoMuro] = Field(None, description="Vacío = no se comprueba la situación sísmica")
     enfoque: Literal["DA2", "DA2*"] = Field("DA2", description="Hundimiento: coeficientes en acciones (DA2) o en efectos (DA2*)")
     coeficientes: CoeficientesMuro = Field(default_factory=CoeficientesMuro)
 

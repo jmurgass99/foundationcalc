@@ -288,7 +288,7 @@ def test_wall_overturning_equ_from_characteristic_values():
     M_dst = 1.10 * 0.5 * Ka * 19.0 * H ** 2 * H / 3 + 1.50 * Ka * 10.0 * H * H / 2
     W = [
         3.95 * 0.55 * 25.0 * 3.95 / 2,                # base
-        0.375 * 5.0 * 25.0 * (1.0 + 0.45 / 2),        # alzado (canto medio)
+        0.30 * 5.0 * 25.0 * 1.30 + 0.075 * 5.0 * 25.0 * 1.10,   # alzado: rectángulo en el trasdós y triángulo delante
         2.5 * 5.0 * 19.0 * (1.45 + 1.25),             # relleno sobre el talón
         1.0 * 0.8 * 19.0 * 0.5,                       # tierra sobre la puntera
     ]

@@ -7,12 +7,33 @@ import streamlit as st
 from pydantic import ValidationError
 
 from foundationcalc.dashboard.zapata_page import _COLS_EST, _error, _filas, tabla_comprobaciones, talud_frontal
-from foundationcalc.muros import CoeficientesMuro, Estrato, Muro, ResultadoMuro, comprobar_muro, memoria_muro_pdf
+from foundationcalc.muros import CoeficientesMuro, Estrato, Muro, ResultadoMuro, SismoMuro, comprobar_muro, memoria_muro_pdf
 
 EJEMPLO = Muro(
     H=5.0, e_coronacion=0.30, e_base=0.50, puntera=1.0, talon=3.0, canto=0.60, tierras_puntera=0.40, sobrecarga=10.0,
     relleno=Estrato(nombre="Relleno granular", espesor=6.0, gamma=19.0, gamma_sat=21.0, phi=30.0),
     estratos=[Estrato(nombre="Grava arenosa", espesor=15.0, gamma=20.0, gamma_sat=21.0, phi=35.0, E=50.0)])
+
+
+def _sismo(base: SismoMuro | None, v: int) -> dict | None:
+    with st.expander("Sismo (EN 1998-5)", expanded=base is not None):
+        if not st.checkbox("Comprobar la situación sísmica", base is not None, key=f"muro_sis_si{v}"):
+            return None
+        st.caption("Comprobación voluntaria: no sustituye a la de la norma sismorresistente vigente en España (NCSE-02 en edificación). Solo con el trasdós drenado.")
+        b = base or SismoMuro(ag=0.1, S=1.2)
+        c = st.columns(4)
+
+        def num(sitio, etiqueta, campo, paso, maximo, **kw):
+            d[campo] = sitio.number_input(etiqueta, value=float(getattr(b, campo)), step=paso, max_value=maximo, key=f"muro_sis_{campo}{v}", **kw)
+
+        d: dict = {}
+        num(c[0], "a_g/g, con el factor de importancia", "ag", 0.01, 0.99, min_value=0.01)
+        num(c[1], "Coeficiente de suelo S", "S", 0.05, 2.0, min_value=1.0)
+        num(c[2], "Reducción r (Tabla 7.1)", "r", 0.1, 2.0, min_value=1.0,
+            help="1 en muros de hormigón que trabajan a flexión. Más de 1 supone aceptar un desplazamiento permanente")
+        num(c[3], "kv/kh", "kv_kh", 0.01, 0.5, min_value=0.0, help="0,50 si a_vg/a_g pasa de 0,6; 0,33 si no")
+        d["licuefaccion_descartada"] = st.checkbox("Un estudio ha descartado la licuefacción", b.licuefaccion_descartada, key=f"muro_sis_l{v}")
+        return {**b.model_dump(), **d}
 
 
 def _datos(b: Muro, v: int) -> dict:
@@ -58,6 +79,8 @@ def _datos(b: Muro, v: int) -> dict:
         "espesor": numero("espesor (m)"), "E": numero("E (MPa)")}))
     if filas:
         d["relleno"], d["estratos"] = filas[0], filas[1:]
+
+    d["sismo"] = _sismo(b.sismo, v)
 
     with st.expander("Materiales, límites y coeficientes parciales"):
         c = st.columns(4)

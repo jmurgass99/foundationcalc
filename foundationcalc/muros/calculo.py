@@ -316,6 +316,11 @@ def _hormigon(m: Muro) -> tuple[list[Comprobacion], list[ArmadoMuro]]:
         sup_cp, inf_cp = max(sup_cp, Mh, -Mt), max(inf_cp, Mt, -Mh)
     M_alz, V_alz = d._stem_forces()
     M_alz_cp, _ = d._stem_forces((1.0, m.psi2))
+    if m.sismo:
+        from . import sismo
+        e = sismo.esfuerzos(m, d0)
+        M_alz, V_alz, sup, inf = max(M_alz, e["M_alz"]), max(V_alz, e["V_alz"]), max(sup, e["sup"]), max(inf, e["inf"])
+        V_tal, V_pun = max(V_tal, e["V_tal"]), max(V_pun, e["V_pun"])
 
     rz = m.recubrimiento_zapata
     vert = m.canto * 1e3 - 2 * rz
@@ -392,7 +397,9 @@ def comprobar_muro(m: Muro) -> ResultadoMuro:
                       "o el relleno se remueve al ponerlo, quítala.")
     if any(e.c > 0 for e in [m.relleno, *m.estratos]):
         avisos.append("Se cuenta cohesión efectiva en empuje, hundimiento o estabilidad global; no en deslizamiento.")
-    return ResultadoMuro(muro=m, comprobaciones=_geotecnia(m) + [glob] + _asiento(m) + c_h, armados=armados,
+    from . import sismo
+    avisos += sismo.avisos(m)
+    return ResultadoMuro(muro=m, comprobaciones=_geotecnia(m) + [glob] + _asiento(m) + sismo.comprobaciones(m) + c_h, armados=armados,
                          avisos=avisos, circulo=circulo)
 
 

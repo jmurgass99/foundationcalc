@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from itertools import product
 from typing import Optional
 
 import numpy as np
@@ -34,6 +35,7 @@ class Seccion:
 
     def __init__(self, m: Muro):
         self.m, self.x_tras, self.y_cor = m, m.puntera + m.e_base, m.canto + m.H
+        self.g_phi = self.g_cu = m.coeficientes.gamma_M_global
 
     def superficie(self, x):
         m = self.m
@@ -89,14 +91,14 @@ class Seccion:
 
         Un círculo que pase por ahí tendría que cortar el hormigón: no se considera.
         """
-        m, g = self.m, self.m.coeficientes.gamma_M_global
+        m, g = self.m, self.g_phi
         c, t = np.full_like(y, m.relleno.c / g), np.full_like(y, math.tan(math.radians(m.relleno.phi)) / g)
         for i, (e, lo, hi) in enumerate(_limites(m)):
             zona = (y >= lo) & (y < hi)
             if i == 0:
                 zona = zona | ((x < 0) & (y >= hi))
             if e.cu is not None and (sin_drenaje or e.phi is None):
-                c, t = np.where(zona, e.cu / g, c), np.where(zona, 0.0, t)
+                c, t = np.where(zona, e.cu / self.g_cu, c), np.where(zona, 0.0, t)
             elif e.phi is not None:
                 c = np.where(zona, e.c / g, c)
                 t = np.where(zona, math.tan(math.radians(e.phi)) / g, t)
@@ -126,8 +128,10 @@ class Seccion:
         return np.unique(np.round(np.concatenate([x, np.linspace(pie - t.altura, 0.0, n)]), 6))
 
 
-def estabilidad_global(m: Muro) -> tuple[CirculoCritico, str]:
+def estabilidad_global(m: Muro, sismo: bool = False) -> tuple[CirculoCritico, str]:
     """Círculo pésimo (DA-3) y situación en que se da: bajo toda la zapata o, con talud delante, también en el propio talud.
+
+    ``sismo``: con inercia kh = 0,5·a_g·S y kv = ±(kv/kh)·kh (EN 1998-5 §4.1.3.3), materiales de m.sismo y sobrecarga ψ2·q.
 
     F ya es resistencia de cálculo entre efecto de cálculo: cumple con F ≥ 1.
     """
@@ -156,18 +160,23 @@ def estabilidad_global(m: Muro) -> tuple[CirculoCritico, str]:
             raise FaltaDato(f"Falta φ' o cu en «{e.nombre}».")
     mejor: Optional[tuple[CirculoCritico, str]] = None
     situaciones = [False] + ([True] if any(e.cu is not None for e in m.estratos) else [])
-    for sin_drenaje in situaciones:
-        for q in sorted({0.0, m.sobrecarga * m.coeficientes.gamma_Q_global}):
+    kh, kvs, qs = 0.0, (0.0,), {0.0, m.sobrecarga * m.coeficientes.gamma_Q_global}
+    if sismo:
+        kh = 0.5 * m.sismo.ag * m.sismo.S
+        kvs, qs = (m.sismo.kv_kh * kh, -m.sismo.kv_kh * kh), {0.0, m.psi2 * m.sobrecarga}
+        s.g_phi, s.g_cu = m.sismo.gamma_phi, m.sismo.gamma_cu
+    for sin_drenaje, kv in product(situaciones, kvs):
+        for q in sorted(qs):
             for i, (cx, cy, rmin, hondo, x0) in enumerate(zonas):
-                r = circulo_critico(cx, cy, rmin, hondo, x0, s.superficie, lambda x, y: s.peso(x, y, q),
-                                    lambda x, y: s.resistencia(x, y, sin_drenaje), s.presion, fuerza=s.corte)
+                r = circulo_critico(cx, cy, rmin, hondo, x0, s.superficie, lambda x, y: (1 + kv) * s.peso(x, y, q),
+                                    lambda x, y: s.resistencia(x, y, sin_drenaje), s.presion, fuerza=s.corte, kh=kh)
                 if r is not None and (mejor is None or r.F < mejor[0].F):
                     mejor = (r, ("sin drenaje" if sin_drenaje else "con drenaje") + (", con sobrecarga" if q else "")
                              + ("" if i < 2 else ", rotura del talud"))
         if t:
             x = s.puntos()
-            r = circulo_por_cuerdas(x, x, s.delante, s.peso, lambda x, y: s.resistencia(x, y, sin_drenaje), s.presion,
-                                    cuerda_min=0.1 * largo)
+            r = circulo_por_cuerdas(x, x, s.delante, lambda x, y: (1 + kv) * s.peso(x, y), lambda x, y: s.resistencia(x, y, sin_drenaje), s.presion,
+                                    cuerda_min=0.1 * largo, kh=kh)
             if r is not None and (mejor is None or r.F < mejor[0].F):
                 mejor = (r, ("sin drenaje" if sin_drenaje else "con drenaje") + ", rotura del talud")
     if mejor is None:

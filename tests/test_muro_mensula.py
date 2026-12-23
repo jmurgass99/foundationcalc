@@ -27,7 +27,7 @@ def muro(q=0.0, agua=0.0, agua_delante=0.0, talud=0.0, sat=21.0, base=None, dren
 
 # Pesos característicos (kN/m) y brazos a la puntera, a mano
 W_BASE, X_BASE = 3.5 * 0.5 * 25.0, 1.75
-W_ALZ, X_ALZ = 0.4 * 5.0 * 25.0, 1.05
+W_ALZ, X_ALZ = 0.4 * 5.0 * 25.0, (0.3 * 1.15 + 0.1 * (0.8 + 0.4 / 3)) / 0.4   # rectángulo de 0,30 en el trasdós y triángulo delante
 W_REL, X_REL = 2.2 * 5.0 * 19.0, 2.4
 W_PUN, X_PUN = 0.8 * 0.5 * 19.0, 0.4
 PESOS = W_BASE + W_ALZ + W_REL + W_PUN

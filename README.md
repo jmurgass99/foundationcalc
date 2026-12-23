@@ -13,7 +13,7 @@ Diseño de cimentaciones en Python: EN 1997-1, EN 1992-1-1, ACI 318, zapatas, mu
 - Asientos elásticos (Steinbrenner) y consolidación 1D de Terzaghi; correlaciones CPT y SPT.
 - Flexión de zapatas y punzonamiento biaxial según Eurocódigo 2 y ACI 318-19.
 - Zapatas combinadas y centradoras, zapatas para grúas torre, muros en ménsula, de sótano y de gravedad, y pilotes.
-- Comprobación sísmica de zapatas (EN 1998-5) y teoría en [`docs/theory/`](docs/theory).
+- Comprobación sísmica de zapatas y de muros en ménsula (EN 1998-5) y teoría en [`docs/theory/`](docs/theory).
 
 ## Instalación
 

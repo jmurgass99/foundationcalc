@@ -300,10 +300,11 @@ class CantileverWallDesigner:
         # 1. Base slab — rectangular, centroid at B/2
         W_base = g.B * g.base_thickness * gc
         items.append(("base", W_base, g.B / 2.0))
-        # 2. Stem (rectangular for now — taper handled approximately)
+        # 2. Stem: trapezium with a vertical back face, like the backfill below
         avg_stem = 0.5 * (g.stem_top + g.stem_bottom)
         W_stem = avg_stem * g.H * gc
-        x_stem = g.toe + g.stem_bottom / 2.0  # centroid of stem base
+        a, b = g.stem_top, g.stem_bottom
+        x_stem = g.toe + b - (a * a + a * b + b * b) / (3.0 * (a + b))
         items.append(("stem", W_stem, x_stem))
         # 3. Backfill over the heel
         #    (saturated below the water level; water inside it weighs too, the
