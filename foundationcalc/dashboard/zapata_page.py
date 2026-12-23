@@ -71,6 +71,12 @@ def _datos(base: Zapata, v: int) -> dict:
     d["h"] = num(c[2], "Canto h (m)", base.h)
     d["nivel_freatico"] = num(c[3], "Nivel freático (m, vacío si no hay)", base.nivel_freatico, 0.1)
 
+    c = st.columns(4)
+    for k, x in enumerate("xy"):
+        d[f"exc_{x}"] = c[k].number_input(f"Pilar descentrado según {x.upper()} (m)", value=float(getattr(base, f"exc_{x}")), step=0.05, key=f"exc_{x}{v}",
+                                          help="Del centro de la zapata al eje del pilar. En medianería: (L - lado del pilar)/2. "
+                                               "Al dimensionar se conserva la distancia al borde próximo")
+
     st.markdown("**Esfuerzos característicos en la base del pilar** (kN, kN·m; N positivo comprime)")
     acc = pd.DataFrame([a.model_dump(include=set(_COLS_ACC)) for a in base.acciones], columns=_COLS_ACC)
     acc = acc.astype({k: float for k in _ESFUERZOS} | {k: object for k in _COLS_ACC[:5]})
@@ -206,7 +212,7 @@ def _lote() -> None:
 
 def pagina() -> None:
     st.header("Zapata aislada")
-    st.caption("EN 1997-1 DA-2 con Anejo Nacional español y EN 1992-1-1. Pilar centrado, situación persistente (sin sismo ni situaciones accidentales).")
+    st.caption("EN 1997-1 DA-2 con Anejo Nacional español y EN 1992-1-1. Situación persistente (sin sismo ni situaciones accidentales).")
     f = st.file_uploader("Abrir proyecto (JSON)", type="json")
     if f is not None and st.session_state.get("zapata_fichero") != f.file_id:
         try:

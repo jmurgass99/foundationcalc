@@ -435,7 +435,8 @@ class _Punz:
         V = max(N - max(float(f.sum()), 0.0), 0.0)
         ex = My + N * (a.x - gx) - float(f @ (self.xc - gx))
         ey = Mx + N * (a.y - gy) - float(f @ (self.yc - gy))
-        v = V + u * (_k_tabla_6_1(a.bx / a.by) * abs(ex) / Wx + _k_tabla_6_1(a.by / a.bx) * abs(ey) / Wy)
+        # Si el perímetro cruza la base de lado a lado es una sección recta: su momento es flexión y no reparte el cortante
+        v = V + u * sum(_k_tabla_6_1(k) * abs(e) / W for k, e, W in ((a.bx / a.by, ex, Wx), (a.by / a.bx, ey, Wy)) if W > 1e-6 * u * u)
         v = max(v, self.beta * V)
         return v / (u * self.d), (v / V if V > 0 else math.inf)
 

@@ -77,7 +77,7 @@ def _croquis(r: Resultado) -> Drawing:
     trazo = dict(fillColor=None, strokeColor=colors.black, strokeWidth=0.8)
     txt = dict(fontName="Helvetica", fontSize=7, textAnchor="middle")
     d.add(Rect(x0, y0, z.Lx * e, z.Ly * e, **trazo))
-    d.add(Rect(x0 + (z.Lx - z.pilar_x) * e / 2, y0 + (z.Ly - z.pilar_y) * e / 2, z.pilar_x * e, z.pilar_y * e,
+    d.add(Rect(x0 + (z.Lx / 2 + z.exc_x - z.pilar_x / 2) * e, y0 + (z.Ly / 2 + z.exc_y - z.pilar_y / 2) * e, z.pilar_x * e, z.pilar_y * e,
                fillColor=colors.lightgrey, strokeColor=colors.black, strokeWidth=0.8))
     d.add(String(x0 + z.Lx * e / 2, y0 - 9, f"Planta: Lx = {n(z.Lx)} m, Ly = {n(z.Ly)} m", **txt))
     # Alzado según X
@@ -85,7 +85,7 @@ def _croquis(r: Resultado) -> Drawing:
     x1, yb = 92 * mm, 8 * mm
     d.add(Rect(x1, yb, z.Lx * e2, z.h * e2, **trazo))
     alto = max(z.D, z.h) + 0.25
-    d.add(Rect(x1 + (z.Lx - z.pilar_x) * e2 / 2, yb + z.h * e2, z.pilar_x * e2, (alto - z.h) * e2,
+    d.add(Rect(x1 + (z.Lx / 2 + z.exc_x - z.pilar_x / 2) * e2, yb + z.h * e2, z.pilar_x * e2, (alto - z.h) * e2,
                fillColor=colors.lightgrey, strokeColor=colors.black, strokeWidth=0.8))
     d.add(Line(x1 - 8, yb + z.D * e2, x1 + z.Lx * e2 + 8, yb + z.D * e2, strokeColor=colors.brown, strokeWidth=0.6))
     rec = z.recubrimiento / 1000 * e2
@@ -144,7 +144,7 @@ def _zapata(r: Resultado) -> list:
     est = ParagraphStyle("e", parent=_H2, textColor=COLOR[r.estado], fontSize=12)
     s: list = [_p(f"Zapata {z.nombre}", _H1), _p(f"Resultado: {r.estado}", est), _croquis(r), Spacer(1, 4)]
     s += [_p(t) for t in (
-        f"Pilar {n(z.pilar_x)} × {n(z.pilar_y)} m. Hormigón fck = {n(z.fck, 0)} MPa, acero fyk = {n(z.fyk, 0)} MPa, "
+        f"Pilar {n(z.pilar_x)} × {n(z.pilar_y)} m" + (f", descentrado {n(z.exc_x)} m en X y {n(z.exc_y)} m en Y" if z.exc_x or z.exc_y else "") + f". Hormigón fck = {n(z.fck, 0)} MPa, acero fyk = {n(z.fyk, 0)} MPa, "
         f"recubrimiento {n(z.recubrimiento, 0)} mm.",
         f"Peso de zapata y relleno: {n(peso(z), 1)} kN. Subpresión en la base: {n(subpresion(z), 1)} kPa.",
         f"DA-2: γG = {n(g.gamma_G)}/{n(g.gamma_G_fav)} (terreno, AN/UNE-EN 1997-1) y {n(g.gamma_G_fav_hormigon)} (hormigón, {'CTE DB SE Tabla 4.1' if g.gamma_G_fav_hormigon == 0.8 else 'valor elegido'}); γQ = {n(g.gamma_Q)}; γR;v = {n(g.gamma_Rv)}; γR;h = {n(g.gamma_Rh)}; "
@@ -178,17 +178,18 @@ def _zapata(r: Resultado) -> list:
 
 
 HIPOTESIS = (
-    "Zapata rígida con pilar centrado; presiones lineales sin tracciones, también con despegue biaxial.",
+    "Zapata rígida; presiones lineales sin tracciones, también con despegue biaxial.",
     "Hundimiento por EN 1997-1 Anexo D, sin factores de profundidad, con base horizontal. En los estratos que empiezan a más de "
     "1,5·B, con la carga repartida 2:1 hasta su techo y tensiones netas.",
     "Estabilidad global solo con talud declarado: Bishop simplificado en deformación plana (DA-3), con la cimentación como carga en su plano de "
     "apoyo. No se buscan superficies planas ni quebradas.",
+    "Con el pilar descentrado, el punzonamiento toma en cada perímetro el momento de equilibrio respecto a su centro, como en las losas.",
     "Fisuración por cálculo directo de la abertura (§7.3.4) con el recubrimiento real.",
     "No se cuentan el empuje pasivo ni la cohesión efectiva frente al deslizamiento.",
     "El asiento es elástico: no incluye consolidación, fluencia ni la influencia de zapatas vecinas.",
     "Las cargas permanentes de distinto origen se mayoran por separado (EN 1990, nota 3 de la Tabla A1.2(B)). Sin origen declarado, van "
     "con el peso las que solo comprimen en vertical y las demás se toman independientes.",
-    "No se comprueban sismo, situaciones accidentales (EN 1990, 6.11), zapatas de medianería o esquina, ni la unión pilar-zapata (esperas).",
+    "No se comprueban sismo, situaciones accidentales (EN 1990, 6.11), vigas centradoras, ni la unión pilar-zapata (esperas).",
 )
 
 

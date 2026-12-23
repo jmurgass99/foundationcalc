@@ -161,7 +161,7 @@ class Armado(_Base):
 
 
 class Zapata(_Base):
-    """Zapata aislada rectangular con pilar centrado."""
+    """Zapata aislada rectangular. El pilar puede ir descentrado, por ejemplo en medianería o esquina."""
 
     nombre: str = "Z1"
     Lx: float = Field(..., gt=0)
@@ -170,6 +170,8 @@ class Zapata(_Base):
     D: float = Field(..., gt=0, description="Profundidad del plano de apoyo")
     pilar_x: float = Field(..., gt=0)
     pilar_y: float = Field(..., gt=0)
+    exc_x: float = Field(0.0, description="Posición del eje del pilar respecto al centro de la zapata, según X (m)")
+    exc_y: float = Field(0.0, description="Lo mismo según Y")
     fck: float = Field(25.0, ge=12, le=50)
     fyk: float = Field(500.0, ge=400, le=600)
     recubrimiento: float = Field(50.0, ge=20, description="Recubrimiento (mm); 70 si se hormigona contra el terreno")
@@ -196,6 +198,8 @@ class Zapata(_Base):
     def _coherencia(self):
         if self.pilar_x >= self.Lx or self.pilar_y >= self.Ly:
             raise ValueError("el pilar no cabe en la zapata")
+        if abs(self.exc_x) + self.pilar_x / 2 > self.Lx / 2 + 1e-9 or abs(self.exc_y) + self.pilar_y / 2 > self.Ly / 2 + 1e-9:
+            raise ValueError("el pilar se sale de la zapata: revisa su excentricidad")
         if bool(self.acciones) == bool(self.combinaciones):
             raise ValueError("da acciones características o combinaciones ya mayoradas: una de las dos, no ambas")
         if self.acciones and not any(a.tipo == "G" for a in self.acciones):

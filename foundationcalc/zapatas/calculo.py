@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import math
 import operator
+from types import SimpleNamespace
 from typing import Optional
+
+import numpy as np
 
 from ..analysis.bearing_capacity import _Nc, _Ngamma, _Nq, BearingCapacityFormula, design_slope_factors, ground_slope_factors, inclination_factors, shape_factors
 from ..analysis.stress import boussinesq_rect_centre
 from ..core.geometry import Column, RectangularFoundation
-from ..design.punching_shear import punching_shear_check
+from ..design.punching_shear import beta_con_momento, punching_shear_check
 from ..design.reinforcement import anchorage_length_ec2
 from . import fisura
 from . import presiones as pr
@@ -72,7 +75,7 @@ class _Base:
         self.c = c
         self.V_total = c.N + c.g_peso * peso(z)
         self.V = c.N + c.g_peso * (peso(z) - subpresion(z) * A)
-        self.Mx, self.My = c.Mx + c.Vy * z.h, c.My + c.Vx * z.h
+        self.Mx, self.My = c.Mx + c.Vy * z.h + c.N * z.exc_y, c.My + c.Vx * z.h + c.N * z.exc_x
         self.H = math.hypot(c.Vx, c.Vy)
         self.ok = self.V > 0
         self.ex = self.My / self.V if self.ok else math.inf
@@ -271,7 +274,7 @@ def _vuelco(z: Zapata) -> Comprobacion:
     A = z.Lx * z.Ly
     datos = ("vuelco", "Vuelco (EQU)", "EN 1997-1 §2.4.7.2")
     filas = []
-    for eje, L, m, v in (("X", z.Lx, "My", "Vx"), ("Y", z.Ly, "Mx", "Vy")):
+    for eje, L, m, v, exc in (("X", z.Lx, "My", "Vx", z.exc_x), ("Y", z.Ly, "Mx", "Vy", z.exc_y)):
         dst0 = g.equ_G_dst * subpresion(z) * A * L / 2
         stb0 = g.equ_G_stb * peso(z) * L / 2
         for s in (1, -1):
@@ -279,7 +282,7 @@ def _vuelco(z: Zapata) -> Comprobacion:
 
             def efecto(a):
                 """(momento de vuelco, momento estabilizador) característicos de una acción."""
-                mom, ax = s * (getattr(a, m) + getattr(a, v) * z.h), a.N * L / 2
+                mom, ax = s * (getattr(a, m) + getattr(a, v) * z.h), a.N * (L / 2 - s * exc)
                 return max(mom, 0) + max(-ax, 0), max(-mom, 0) + max(ax, 0)
 
             if z.combinaciones:
@@ -461,30 +464,36 @@ class _Eje:
     def __init__(self, z: Zapata, eje: str):
         self.z, self.eje = z, eje
         self.L, self.ancho, self.c = (z.Lx, z.Ly, z.pilar_x) if eje == "x" else (z.Ly, z.Lx, z.pilar_y)
-        self.xs = 0.35 * self.c                     # sección de referencia, a 0,15·c dentro de la cara
-        self.M = self.M_neg = self.M_cp = self.M_ancl = 0.0
+        self.exc = z.exc_x if eje == "x" else z.exc_y
+        # Sección de referencia de cada vuelo, a 0,15·c dentro de la cara, medida desde el centro de la zapata
+        self.xs = {s: s * self.exc + 0.35 * self.c for s in (1, -1)}
+        self.M = self.M_neg = self.M_cp = 0.0
+        self.M_s, self.M_ancl = {1: 0.0, -1: 0.0}, {1: 0.0, -1: 0.0}
         self.comb = self.comb_neg = self.comb_cp = ""
 
     def flexion(self, b: _Base, plano: pr.Plano, w: float):
         for s in (1, -1):
-            _, m = pr.vuelo(plano, w, self.eje, s, self.xs, self.xs)
+            _, m = pr.vuelo(plano, w, self.eje, s, self.xs[s], self.xs[s])
+            self.M_s[s] = max(self.M_s[s], m)
             if m > self.M:
                 self.M, self.comb = m, b.c.nombre
             if -m > self.M_neg:
                 self.M_neg, self.comb_neg = -m, b.c.nombre
             # Anclaje (EN 1992-1-1 §9.8.2.2): reacción en x = h/2 desde el borde
-            _, ma = pr.vuelo(plano, w, self.eje, s, self.L / 2 - self.z.h / 2, self.xs)
-            self.M_ancl = max(self.M_ancl, ma)
+            _, ma = pr.vuelo(plano, w, self.eje, s, max(self.L / 2 - self.z.h / 2, self.xs[s]), self.xs[s])
+            self.M_ancl[s] = max(self.M_ancl[s], ma)
 
     def flexion_cp(self, b: _Base, plano: pr.Plano, w: float):
         for s in (1, -1):
-            _, m = pr.vuelo(plano, w, self.eje, s, self.xs, self.xs)
+            _, m = pr.vuelo(plano, w, self.eje, s, self.xs[s], self.xs[s])
             if m > self.M_cp:
                 self.M_cp, self.comb_cp = m, b.c.nombre
 
     def cortante(self, plano: pr.Plano, w: float, d: float) -> float:
-        x = self.c / 2 + d
-        return max(pr.vuelo(plano, w, self.eje, s, x, x)[0] for s in (1, -1))
+        return max(pr.vuelo(plano, w, self.eje, s, x, x)[0] for s, x in self._a_un_canto(d))
+
+    def _a_un_canto(self, d: float) -> list[tuple[int, float]]:
+        return [(s, s * self.exc + self.c / 2 + d) for s in (1, -1)]
 
     # -- armado ------------------------------------------------------------
     def d(self, phi: float) -> float:
@@ -528,21 +537,24 @@ class _Eje:
     def anclaje(self, a: Armado) -> tuple[float, float, float, bool]:
         """(aprovechamiento, necesaria, disponible, con patilla) en mm."""
         _, As = self.barras(a)
-        d = self.d(a.diametro)
-        disp = min(self.z.h / 2, self.L / 2 - self.xs) * 1e3 - self.z.recubrimiento
-        nec = 0.0
-        for M, zb, largo in ((self.M_ancl, 0.9 * d, disp), (self.M, 0.9 * d, (self.L / 2 - self.xs) * 1e3 - self.z.recubrimiento)):
-            As_n = min(M * 1e3 / (zb * self.fyd()), As)
-            if As_n <= 0:
-                continue
-            lbd = max(anchorage_length_ec2(a.diametro, self.z.fck, self.z.fyk, As_n, As)[1], 10 * a.diametro, 100.0)
-            nec = max(nec, lbd * disp / largo)      # referida a la misma longitud disponible
-        if nec <= disp:
-            return _ratio(nec, disp), nec, disp, False
+        zb, rec = 0.9 * self.d(a.diametro), self.z.recubrimiento
         # Patilla: α1 y el tramo vertical que cabe en el canto
-        nec *= alfa_patilla(a.diametro, a.separacion - a.diametro, self.z.recubrimiento)
-        vertical = min(self.z.h * 1e3 - 2 * self.z.recubrimiento, 15 * a.diametro)
-        return _ratio(nec, disp + vertical), nec, disp + vertical, True
+        alfa = alfa_patilla(a.diametro, a.separacion - a.diametro, rec)
+        vertical = min(self.z.h * 1e3 - 2 * rec, 15 * a.diametro)
+        recta = gancho = (0.0, 0.0, 1.0)
+        for lado in (1, -1):
+            largo = (self.L / 2 - self.xs[lado]) * 1e3 - rec
+            casos = [(self.M_ancl[lado], min(self.z.h / 2 * 1e3 - rec, largo)), (self.M_s[lado], largo)]
+            if self.exc:                            # hacia el borde próximo, la barra que cubre el vuelo largo
+                casos.append((self.M_s[lado], (self.L / 2 + self.xs[lado]) * 1e3 - rec))
+            for M, disp in casos:
+                As_n = min(M * 1e3 / (zb * self.fyd()), As)
+                if As_n <= 0:
+                    continue
+                lbd = max(anchorage_length_ec2(a.diametro, self.z.fck, self.z.fyk, As_n, As)[1], 10 * a.diametro, 100.0)
+                recta = max(recta, (_ratio(lbd, disp), lbd, disp))
+                gancho = max(gancho, (_ratio(alfa * lbd, disp + vertical), alfa * lbd, disp + vertical))
+        return (*recta, False) if recta[0] <= 1 else (*gancho, True)
 
     def elegir(self) -> Armado:
         """El armado de menor área que cumple flexión, cuantía mínima, fisuración y anclaje."""
@@ -558,8 +570,7 @@ class _Eje:
 
     def cortante_neg(self, plano: pr.Plano, w: float, d: float) -> float:
         """Cortante hacia abajo del vuelo despegado."""
-        x = self.c / 2 + d
-        return max(0.0, *(-pr.vuelo(plano, w, self.eje, s, x, x)[0] for s in (1, -1)))
+        return max(0.0, *(-pr.vuelo(plano, w, self.eje, s, x, x)[0] for s, x in self._a_un_canto(d)))
 
     def elegir_superior(self, siempre: bool) -> Optional[ArmadoCalculado]:
         """Armadura en cara superior si el peso flecta el vuelo despegado más de lo que resiste el hormigón en masa.
@@ -678,7 +689,13 @@ def _hormigon(z: Zapata, elu: list[_Base], cp: list[_Base]) -> tuple[list[Compro
     vmax = 0.4 * nu * ejes[0].fcd() * 1e3
     u0 = 2 * (z.pilar_x + z.pilar_y)
     casos = [("punzonamiento", "biela", "", 1.0, dm, rho_x, rho_y)]
-    if traccion:                                # con N < 0 el pilar tira hacia arriba y trabaja la armadura superior
+    if z.exc_x or z.exc_y:
+        comp += _punzonamiento_descentrado(z, planos, dm, math.sqrt(min(rho_x, 0.02) * min(rho_y, 0.02)), vmax)
+        casos = []
+        if traccion:
+            comp.append(_sin("punzonamiento_sup", "Punzonamiento hacia arriba", "EN 1992-1-1 §6.4.4(2)",
+                             "Pilar descentrado y traccionado: no se calcula."))
+    elif traccion:                              # con N < 0 el pilar tira hacia arriba y trabaja la armadura superior
         sx, sy = superior["x"], superior["y"]
         casos.append(("punzonamiento_sup", "biela_sup", " hacia arriba", -1.0, (sx.d + sy.d) / 2,
                       sx.As / (z.Ly * sx.d * 1e6), sy.As / (z.Lx * sy.d * 1e6)))
@@ -701,6 +718,41 @@ def _hormigon(z: Zapata, elu: list[_Base], cp: list[_Base]) -> tuple[list[Compro
     return comp, armados, avisos
 
 
+def _punzonamiento_descentrado(z: Zapata, planos: list, d: float, rho: float, vmax: float) -> list[Comprobacion]:
+    """Los mismos perímetros de las losas, abiertos al borde si queda cerca, con el momento de equilibrio de cada uno."""
+    from ..losas.calculo import _Punz
+
+    nx, ny = (max(20, math.ceil(L / 0.05)) for L in (z.Lx, z.Ly))
+    dx, dy = z.Lx / nx, z.Ly / ny
+    X, Y = np.meshgrid((np.arange(nx) + 0.5) * dx, (np.arange(ny) + 0.5) * dy)
+    malla = SimpleNamespace(nx=nx, ny=ny, dx=dx, dy=dy, xc=X.ravel(), yc=Y.ravel())
+    pilar = SimpleNamespace(x=z.Lx / 2 + z.exc_x, y=z.Ly / 2 + z.exc_y, bx=z.pilar_x, by=z.pilar_y)
+    p = _Punz(SimpleNamespace(Lx=z.Lx, Ly=z.Ly, apoyos=[pilar]), malla, pilar, d)
+    k = min(1 + math.sqrt(0.2 / d), 2.0)
+    vc = max(0.18 / z.coeficientes.gamma_c * k * (100 * rho * z.fck) ** (1 / 3), 0.035 * k ** 1.5 * math.sqrt(z.fck)) * 1e3
+    filas, filas0 = [], []
+    for b, plano, w in planos:
+        if b.c.N <= 0:
+            continue
+        neta = (np.maximum(plano.a + plano.b * (malla.xc - z.Lx / 2) + plano.c * (malla.yc - z.Ly / 2), 0) - w) * dx * dy
+        Mx, My = b.c.Mx + b.c.Vy * z.h, b.c.My + b.c.Vx * z.h
+        for i, (r, *_) in enumerate(p.per):
+            v, beta = p.tension(i, b.c.N, Mx, My, neta)
+            Rd = vc * 2 * d / r
+            filas.append((v / Rd, v, Rd, b.c.nombre, f"pilar de {p.pos}, perímetro a {_n(r)} m de la cara, β = {_n(beta) if beta < 100 else '> 100'}"))
+        v0 = max(p.beta, beta_con_momento(z.pilar_x, z.pilar_y, 0.25 * d, b.c.N, Mx_kNm=Mx, My_kNm=My)) * b.c.N / (p.u0 * d)
+        filas0.append((v0 / vmax, v0, vmax, b.c.nombre, "tensión máxima en el perímetro del pilar"))
+    if not filas:
+        return []
+    out = [_comp("punzonamiento", "Punzonamiento", "EN 1992-1-1 §6.4.3 y §6.4.4(2)", filas, "kPa"),
+           _comp("biela", "Punzonamiento en la cara del pilar", "EN 1992-1-1 §6.4.5(3)", filas0, "kPa")]
+    if p.pos != "interior" and out[0].estado is Estado.CUMPLE:
+        out.append(_sin("punzonamiento_borde", "Punzonamiento en borde y esquina, contraste", "EN 1992-1-1 §6.4.3",
+                        f"Cumple con el cálculo propio ({_n(out[0].aprovechamiento)}), pero el método no está contrastado con un ejemplo publicado. "
+                        "Compruébalo aparte."))
+    return out
+
+
 def avisos_terreno(z: Zapata) -> list[str]:
     fondo, base = sum(e.espesor for e in z.estratos), z.D + PROF_INFLUENCIA * min(z.Lx, z.Ly)
     out = []
@@ -721,9 +773,12 @@ def _comprobar(z: Zapata, con_global: bool = True) -> Resultado:
     comp = _geotecnia(z, elu, car, con_global) + [_asiento(z, car)]
     c2, armados, avisos = _hormigon(z, [_Base(z, c) for c in combs["ELU-hormigon"]], cp)
     avisos += avisos_terreno(z)
-    vuelo_max = max((z.Lx - z.pilar_x) / 2, (z.Ly - z.pilar_y) / 2)
+    vuelo_max = max((z.Lx - z.pilar_x) / 2 + abs(z.exc_x), (z.Ly - z.pilar_y) / 2 + abs(z.exc_y))
     if vuelo_max > 3 * z.h:
         avisos.append(f"Vuelo de {_n(vuelo_max)} m, más de 3 cantos: la hipótesis de zapata rígida no es fiable.")
+    if z.exc_x or z.exc_y:
+        avisos.append("Pilar descentrado: se calcula la zapata sola, sin viga centradora ni ayuda del pilar o del forjado. No se comprueba el giro "
+                      "de la zapata, ni la torsión y la concentración de esfuerzos junto al pilar.")
     if z.D < z.h:
         avisos.append("La zapata sobresale del terreno (D < h).")
     if len({e.nombre for e in estratos_influencia(z)}) > 1:
@@ -737,7 +792,7 @@ def dimensionar(z: Zapata, relacion: Optional[float] = None, paso: float = 0.10,
                 h_min: float = 0.40, h_max: float = 1.50) -> Resultado:
     """Busca la zapata de menor volumen que cumple, conservando la proporción Lx/Ly (``relacion``; por defecto, la dada).
 
-    Las comprobaciones sin datos no bloquean la búsqueda, pero el resultado queda
+    Un pilar descentrado conserva su distancia al borde más próximo. Las comprobaciones sin datos no bloquean la búsqueda, pero el resultado queda
     marcado INCOMPLETO. Lanza ``ValueError`` si nada cumple dentro de los límites.
     """
     rel = relacion or z.Lx / z.Ly
@@ -746,6 +801,7 @@ def dimensionar(z: Zapata, relacion: Optional[float] = None, paso: float = 0.10,
     vol = math.inf
     motivo = ""
     combs = generar(z)
+    borde = {k: (L / 2 - abs(e), math.copysign(1, e) if e else 0.0) for k, L, e in (("exc_x", z.Lx, z.exc_x), ("exc_y", z.Ly, z.exc_y))}
     n_h = int(round((h_max - h_min) / 0.05)) + 1
     for i in range(n_h):
         h = round(h_min + 0.05 * i, 3)
@@ -759,7 +815,10 @@ def dimensionar(z: Zapata, relacion: Optional[float] = None, paso: float = 0.10,
                 break
             if Lx <= z.pilar_x or Ly <= z.pilar_y:
                 continue
-            t = z.model_copy(update=dict(Lx=Lx, Ly=Ly, h=h))
+            exc = {k: borde[k][1] * (L / 2 - borde[k][0]) for k, L in (("exc_x", Lx), ("exc_y", Ly))}
+            if any(borde[k][1] * v < 0 for k, v in exc.items()):
+                continue
+            t = z.model_copy(update=dict(Lx=Lx, Ly=Ly, h=h, **exc))
             elu, car = ([_Base(t, c) for c in combs[k]] for k in ("ELU", "ELS-car"))
             geo = _geotecnia(t, elu, car, False) + [_asiento(t, car)]
             falla = [c for c in geo if c.estado is Estado.NO_CUMPLE]

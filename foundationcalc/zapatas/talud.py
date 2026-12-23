@@ -53,7 +53,7 @@ def carga(z: Zapata, c: Comb, lado: str, peso: float) -> Carga:
     V = c.N + c.g_peso * peso
     if V <= 0:
         return Carga(0.0, 0.0, 0.0, 0.0)
-    ex, ey = (c.My + c.Vx * z.h) / V, (c.Mx + c.Vy * z.h) / V
+    ex, ey = (c.My + c.Vx * z.h + c.N * z.exc_x) / V, (c.Mx + c.Vy * z.h + c.N * z.exc_y) / V
     e, b, H, et, lt = (ex, z.Lx, c.Vx, ey, z.Ly) if eje == "x" else (ey, z.Ly, c.Vy, ex, z.Lx)
     ancho, largo = b - 2 * abs(e), lt - 2 * abs(et)
     if ancho <= 0 or largo <= 0:
