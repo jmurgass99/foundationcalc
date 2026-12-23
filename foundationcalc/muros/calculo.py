@@ -42,6 +42,8 @@ class _Disenador(CantileverWallDesigner):
             Concrete(fck=m.fck, unit_weight=m.gamma_hormigon),
             design_approach=DesignApproach(m.enfoque), include_passive_in_front=m.pasivo and e is m.estratos[0] and drenado)
         self.m = m
+        if m.talud_frontal:
+            self.front_slope = (m.talud_frontal.angulo, m.talud_frontal.q)
 
     def _pf(self, limit_state: LimitState) -> EC7PartialFactors:
         g = self.m.coeficientes
@@ -82,7 +84,10 @@ def _geotecnia(m: Muro) -> list[Comprobacion]:
                 filas.append((r.bearing_utilization, r.bearing_q_Ed, r.bearing_q_Rd, m.enfoque,
                               f"{e.nombre}, {'con' if drenado else 'sin'} drenaje; B' = {_n(max(b, 0))} m"))
         techo += e.espesor
-    if not sin:
+    llanos = [e.nombre for e in m.estratos if m.talud_frontal and e.phi is not None and e.phi <= m.talud_frontal.beta]
+    if llanos and not sin:
+        out.append(_sin(*datos, f"φ' no supera la inclinación del talud de delante en: {', '.join(llanos)}. La fórmula no vale."))
+    elif not sin:
         out.append(_comp(*datos, filas, "kPa"))
     elif m.q_Rk is None:
         out.append(_sin(*datos, f"Falta φ' o cu en: {', '.join(sin)}. Tampoco hay q_Rk."))

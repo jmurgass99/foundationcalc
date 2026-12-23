@@ -47,6 +47,7 @@ from pydantic import BaseModel, Field, model_validator
 from ..analysis.bearing_capacity import (
     BearingCapacityFormula,
     drained_bearing_capacity,
+    ground_slope_factors,
     undrained_bearing_capacity,
 )
 from ..analysis.earth_pressure import (
@@ -606,6 +607,9 @@ class CantileverWallDesigner:
         q_Ed = d.V_d / B_eff
         return (q_Ed, q_Rd, q_Ed / q_Rd), k
 
+    # (ξ in degrees, q in kPa) when the ground descends in front of the toe
+    front_slope: Optional[Tuple[float, float]] = None
+
     def _bearing(self, a: WallActionResult) -> Tuple[float, float, float]:
         """(q_Ed, q_Rd, utilization) of one case, EN 1997-1 Annex D for a strip."""
         g, pf, soil = self.geo, self._pf(LimitState.GEO), self.load.foundation_soil
@@ -619,17 +623,20 @@ class CantileverWallDesigner:
                                       thickness=g.base_thickness * 1000.0,
                                       embedment_depth=(g.embedment_front + g.base_thickness) * 1000.0)
         overburden = (self.load.front_unit_weight or soil.unit_weight) * (g.embedment_front + g.base_thickness)
+        xi, q_slope = self.front_slope or (0.0, 0.0)
         kw = dict(foundation=strip, e_x=0.0, e_y=abs(a.e_x), H_load=a.H_d * L,
                   gamma_Rv=pf.resistance.gamma_Rv)
         if self.load.drained_design:
             wedge = soil.model_copy(update={"unit_weight": self._foundation_gamma()})
             bc = drained_bearing_capacity(
                 soil=wedge, V_load=a.V_d * L,
-                overburden_pressure=max(overburden - self._uplift_pressure(0.0), 0.0),
+                overburden_pressure=max(overburden - self._uplift_pressure(0.0), 0.0) if self.front_slope is None else q_slope,
+                g_factors=ground_slope_factors(xi),
                 gamma_phi=pf.soil.gamma_phi, gamma_c=pf.soil.gamma_c,
                 gamma_gamma=pf.soil.gamma_gamma, formula=self.bearing_formula, **kw)
         else:
-            bc = undrained_bearing_capacity(soil=soil, overburden_pressure=overburden,
+            bc = undrained_bearing_capacity(soil=soil, slope_deg=xi,
+                                            overburden_pressure=overburden if self.front_slope is None else q_slope,
                                             gamma_cu=pf.soil.gamma_cu, **kw)
         q_Ed, q_Rd = a.V_d / B_eff, bc.q_ult / pf.resistance.gamma_Rv
         return q_Ed, q_Rd, q_Ed / max(q_Rd, 1e-6)

@@ -216,6 +216,19 @@ def inclination_factors(
     return iq, ic, ig
 
 
+def ground_slope_factors(slope_deg: float) -> Tuple[float, float, float]:
+    """(g_c, g_q, g_gamma) for ground descending at ``slope_deg`` (ξ) from the footing.
+
+    g_c = 1 − 0.4·ξ (rad), g_q = g_gamma = (1 − 0.5·tan ξ)^5, Brinch Hansen's form.
+    EN 1997-1 Annex D has no such factors. The expressions were inferred from, and
+    match to the printed digits, the values in the Spanish Ministry of Transport
+    worked example (2022, case 1) and the A-54 bridge PS 1.0 design report.
+    """
+    xi = math.radians(slope_deg)
+    g = (1.0 - 0.5 * math.tan(xi)) ** 5
+    return 1.0 - 0.4 * xi, g, g
+
+
 def drained_bearing_capacity(
     foundation: RectangularFoundation,
     soil: SoilLayer,
@@ -230,6 +243,7 @@ def drained_bearing_capacity(
     gamma_gamma: float = 1.0,
     formula: BearingCapacityFormula = BearingCapacityFormula.CHEN_EC7,
     use_inclination: bool = True,
+    g_factors: Tuple[float, float, float] = (1.0, 1.0, 1.0),
 ) -> BearingCapacityResult:
     """Drained bearing capacity per EC7 Annex D (effective stress, φ', c').
 
@@ -242,6 +256,7 @@ def drained_bearing_capacity(
         gamma_Rv, gamma_phi, gamma_c, gamma_gamma: partial factors per the active DA.
         formula: N_γ author.
         use_inclination: whether to compute load-inclination factors.
+        g_factors: (g_c, g_q, g_gamma) for a descending ground slope; see ``ground_slope_factors``.
     """
     phi_d_rad = math.atan(math.tan(math.radians(soil.friction_angle)) / gamma_phi)
     phi_d_deg = math.degrees(phi_d_rad)
@@ -271,6 +286,7 @@ def drained_bearing_capacity(
     q_ult_q = overburden_pressure * Nq * sq * iq
     q_ult_c = c_d * Nc * sc * ic
     q_ult_g = 0.5 * gamma * B_eff * Ng * sg * ig
+    q_ult_c, q_ult_q, q_ult_g = (t * g for t, g in zip((q_ult_c, q_ult_q, q_ult_g), g_factors))
     q_ult = q_ult_q + q_ult_c + q_ult_g
 
     R_k = q_ult * A_eff
@@ -313,10 +329,14 @@ def undrained_bearing_capacity(
     overburden_pressure: Optional[float] = None,
     gamma_Rv: float = 1.0,
     gamma_cu: float = 1.0,
+    slope_deg: float = 0.0,
 ) -> BearingCapacityResult:
     """Undrained bearing capacity per EC7 Annex D.3:
 
-        R / A' = (π + 2) · c_u · b_c · s_c · i_c · d_c · g_c + q
+        R / A' = (π + 2) · c_u · b_c · s_c · i_c · d_c · g_c + q − γ·B'·sin ξ
+
+    ``slope_deg`` (ξ) is the descending ground slope. The last term is
+    ½·γ·B'·Nγ with Nγ = −2·sin ξ (Vesic, 1975), zero on level ground.
     """
     if soil.undrained_shear_strength is None:
         raise ValueError("Soil layer must define `undrained_shear_strength` (c_u).")
@@ -340,7 +360,9 @@ def undrained_bearing_capacity(
         overburden_pressure = soil.unit_weight * foundation.depth_m
 
     q_ult_c = (math.pi + 2.0) * cu_d * sc * ic
-    q_ult = q_ult_c + overburden_pressure
+    q_ult_c *= ground_slope_factors(slope_deg)[0]
+    q_ult_slope = -max(soil.unit_weight, soil.saturated_unit_weight or 0.0) * B_eff * math.sin(math.radians(slope_deg))
+    q_ult = max(q_ult_c + overburden_pressure + q_ult_slope, 0.0)
 
     R_k = q_ult * A_eff
     R_d = R_k / gamma_Rv

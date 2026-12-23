@@ -32,6 +32,25 @@ def _filas(df: pd.DataFrame) -> list[dict]:
     return out
 
 
+def talud_frontal(st, num, base, clave: str, global_: bool = False) -> dict | None:
+    """Controles del terreno descendente. ``num(sitio, etiqueta, valor, paso, clave, **kw)`` crea cada número."""
+    with st.expander("Terreno descendente junto a la cimentación", expanded=base is not None):
+        if not st.checkbox("El terreno baja delante o al lado", base is not None, key=f"tal_si{clave}"):
+            return None
+        c = st.columns(3)
+        d = {"beta": num(c[0], "Inclinación β (°)", base.beta if base else 26.6, 1.0),
+             "xi": num(c[1], "Ángulo equivalente ξ (°)", base.xi if base else None, 1.0,
+                       help="Vacío = β, como si el talud naciera en el borde de la zapata"),
+             "q": num(c[2], "Presión sobre la superficie equivalente (kPa)", base.q if base else 0.0, 1.0, help="Solo junto con ξ")}
+        if global_:
+            c = st.columns(2)
+            d["berma"] = num(c[0], "Distancia al talud (m)", base.berma if base else 0.0, 0.5)
+            d["altura"] = num(c[1], "Altura del talud (m)", base.altura if base else None, 0.5, help="Vacío = indefinido")
+        else:
+            st.caption("La estabilidad global junto al talud no se comprueba aquí: el resultado quedará INCOMPLETO.")
+        return d
+
+
 def _datos(base: Zapata, v: int) -> dict:
     """Formulario. Devuelve los campos de ``Zapata``; ``v`` cambia al abrir otro proyecto y reinicia los controles."""
     def num(sitio, etiqueta, valor, paso=0.05, minimo=0.0, **kw):
@@ -74,6 +93,7 @@ def _datos(base: Zapata, v: int) -> dict:
         if f.get("nombre") in psi:
             f["psi"] = psi[f["nombre"]]
 
+    d["talud_frontal"] = talud_frontal(st, num, base.talud_frontal, str(v))
     with st.expander("Materiales, límites y coeficientes parciales"):
         c = st.columns(4)
         d["fck"] = num(c[0], "fck (MPa)", base.fck, 5.0)

@@ -107,17 +107,24 @@ def _desarrollo(z: Zapata) -> list:
         f"Vd = {n(h['V'], 1)} kN; Hd = {n(h['H'], 1)} kN; ex = {n(h['ex'], 3)} m; ey = {n(h['ey'], 3)} m",
         f"B' = {n(h['B'])} m; L' = {n(h['L'])} m; A' = {n(h['A'])} m²",
     ]
+    talud = z.talud_frontal
+    if talud:
+        lineas.append(f"Talud descendente β = {n(talud.beta, 1)}°; superficie equivalente ξ = {n(talud.angulo, 1)}°, q = {n(talud.q, 1)} kPa. "
+                      f"Factores gc = 1 - 0,4·ξ = {n(h['gc'], 3)}"
+                      + (f"; gq = gγ = (1 - 0,5·tan ξ)^5 = {n(h['gq'], 3)}" if h["drenado"] else ""))
     if h["drenado"]:
         lineas += [
             f"φ' = {n(h['phi'], 1)}°; c' = {n(h['c'], 1)} kPa; q' = {n(h['q'], 1)} kPa; γ' = {n(h['g_ef'], 2)} kN/m³",
             f"Nq = {n(h['Nq'])}; Nc = {n(h['Nc'])}; Nγ = {n(h['Ng'])}",
             f"sq = {n(h['sq'], 3)}; sc = {n(h['sc'], 3)}; sγ = {n(h['sg'], 3)}; "
             f"iq = {n(h['iq'], 3)}; ic = {n(h['ic'], 3)}; iγ = {n(h['ig'], 3)}",
-            f"Rk/A' = c'·Nc·sc·ic + q'·Nq·sq·iq + 0,5·γ'·B'·Nγ·sγ·iγ = {n(h['r'], 1)} kPa",
+            (f"Rk/A' = c'·Nc·sc·ic·gc + q'·Nq·sq·iq·gq + 0,5·γ'·B'·Nγ·sγ·iγ·gγ = {n(h['r'], 1)} kPa" if talud else
+             f"Rk/A' = c'·Nc·sc·ic + q'·Nq·sq·iq + 0,5·γ'·B'·Nγ·sγ·iγ = {n(h['r'], 1)} kPa"),
         ]
     else:
         lineas += [f"cu = {n(h['cu'], 1)} kPa; q = {n(h['q'], 1)} kPa; sc = {n(h['sc'], 3)}; ic = {n(h['ic'], 3)}",
-                   f"Rk/A' = (π + 2)·cu·sc·ic + q = {n(h['r'], 1)} kPa"]
+                   (f"Rk/A' = (π + 2)·cu·sc·ic·gc + q - γ·B'·sen ξ = {n(h['r'], 1)} kPa; último término, {n(h['dq'], 1)} kPa" if talud else
+                    f"Rk/A' = (π + 2)·cu·sc·ic + q = {n(h['r'], 1)} kPa")]
     lineas.append(f"Rd = Rk/γR;v = {n(h['R'], 1)}/{n(g.gamma_Rv)} = {n(h['R'] / g.gamma_Rv, 1)} kN; "
                   f"aprovechamiento Vd/Rd = {n(h['u'])}")
     return [_p("Desarrollo del hundimiento (combinación crítica)", _H2)] + [_p(t) for t in lineas]
@@ -140,6 +147,8 @@ def _zapata(r: Resultado) -> list:
     s.append(_p(f"Nivel freático: {'no hay' if z.nivel_freatico is None else n(z.nivel_freatico) + ' m'}. "
                 f"Tensión admisible del estudio: {'no se da' if z.q_adm is None else n(z.q_adm, 0) + ' kPa (bruta)'}. "
                 f"Resistencia característica q_Rk: {'no se da' if z.q_Rk is None else n(z.q_Rk, 0) + ' kPa'}."))
+    s.append(_p("Terreno junto a la zapata: " + ("horizontal." if z.talud_frontal is None else
+                f"desciende con β = {n(z.talud_frontal.beta, 1)}°. La estabilidad global no se comprueba aquí.")))
     s.append(_p("Esfuerzos en la base del pilar", _H2))
     filas = [[a.nombre, a.tipo, "/".join(n(p, 1) for p in a.psis) if a.tipo == "Q" else "-", a.grupo or "-",
               n(a.N, 1), n(a.Mx, 1), n(a.My, 1), n(a.Vx, 1), n(a.Vy, 1)] for a in z.acciones] or [

@@ -34,7 +34,9 @@ def _croquis(r: ResultadoMuro) -> Drawing:
                 (m.puntera, m.canto), (0, m.canto)]
     d.add(Polygon([v for p in contorno for v in pt(*p)], fillColor=colors.lightgrey, strokeColor=colors.black, strokeWidth=0.8))
     tierra = dict(strokeColor=colors.brown, strokeWidth=0.8)
-    d.add(Line(*pt(x0, m.D), *pt(m.puntera, m.D), **tierra))
+    t = m.talud_frontal
+    xd = [x0] + ([v for v in (-t.berma - (t.altura or 1e9) / math.tan(math.radians(t.beta)), -t.berma) if v > x0] if t else []) + [m.puntera - 1e-6]
+    d.add(PolyLine([v for x in xd for v in pt(x, max(float(s.superficie(x)), y0))], **tierra))
     xs = [xt] + ([xt + m.talud_longitud] if m.talud_longitud and xt + m.talud_longitud < x1 else []) + [x1]
     d.add(PolyLine([v for x in xs for v in pt(x, float(s.superficie(x)))], **tierra))
     if m.agua_trasdos > 0:
@@ -83,6 +85,11 @@ def _muro(r: ResultadoMuro) -> list:
         f"γR;e = {n(g.gamma_Re)}; γc = {n(g.gamma_c)}; γs = {n(g.gamma_s)}. EQU: {n(g.equ_G_dst)}/{n(g.equ_G_stb)}/{n(g.equ_Q_dst)}. "
         f"Estabilidad global (DA-3): γM = {n(g.gamma_M_global)}; γQ = {n(g.gamma_Q_global)}.")]
     s.append(_p("Terreno", _H2))
+    t = m.talud_frontal
+    s.append(_p("Terreno de delante: " + ("horizontal." if t is None else
+                f"desciende con β = {n(t.beta, 1)}°, a {n(t.berma)} m de la puntera, "
+                + ("sin límite de altura" if t.altura is None else f"con {n(t.altura)} m de altura")
+                + f". Hundimiento con ξ = {n(t.angulo, 1)}° y q = {n(t.q, 1)} kPa.")))
     if m.q_Rk is not None:
         s.append(_p(f"Resistencia característica al hundimiento del estudio: q_Rk = {n(m.q_Rk, 0)} kPa."))
     s.append(_tabla(["Estrato", "Espesor (m)", "γ (kN/m³)", "γsat", "φ' (°)", "c' (kPa)", "cu (kPa)", "E (MPa)"],

@@ -12,7 +12,7 @@ from typing import Literal, Optional
 from pydantic import BaseModel, Field, model_validator
 
 from ..analysis.global_stability import CirculoCritico
-from ..zapatas.modelo import Armado, Coeficientes, Comprobacion, Estado, Estrato, _Base
+from ..zapatas.modelo import Armado, Coeficientes, Comprobacion, Estado, Estrato, TaludFrontal, _Base
 
 
 class CoeficientesMuro(Coeficientes):
@@ -48,6 +48,7 @@ class Muro(_Base):
     psi2: float = Field(0.6, ge=0, le=1, description="ψ2 de la sobrecarga, para fisuración")
     relleno: Estrato
     estratos: list[Estrato] = Field(..., min_length=1)
+    talud_frontal: Optional[TaludFrontal] = Field(None, description="Terreno descendente junto a la cimentación; vacío = horizontal")
     q_Rk: Optional[float] = Field(
         None, gt=0, description="Resistencia CARACTERÍSTICA al hundimiento del estudio geotécnico (kPa), sin coeficientes; "
                                 "se divide por γR;v y se compara en ELU. No es la tensión admisible")
@@ -95,6 +96,8 @@ class Muro(_Base):
             raise ValueError("falta φ' del relleno: sin él no hay empuje")
         if self.talud >= self.relleno.phi:
             raise ValueError("el talud no puede ser igual o mayor que φ' del relleno")
+        if self.talud_frontal and self.pasivo:
+            raise ValueError("con talud descendente delante no se puede contar el empuje pasivo")
         if self.agua_trasdos > self.H + self.canto:
             raise ValueError("el agua del trasdós queda por encima del muro")
         if self.agua_delante > min(self.agua_trasdos, self.D):

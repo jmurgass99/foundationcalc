@@ -10,7 +10,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
-from ..zapatas.modelo import PSI, Armado, Coeficientes, Comprobacion, Esfuerzos, Estado, Estrato, _Base
+from ..zapatas.modelo import PSI, Armado, Coeficientes, Comprobacion, Esfuerzos, Estado, Estrato, TaludFrontal, _Base
 
 MURO = 4.0      # relación de lados a partir de la cual un apoyo se trata como muro
 
@@ -86,6 +86,7 @@ class Losa(_Base):
     estratos: list[Estrato] = Field(..., min_length=1)
     nivel_freatico: Optional[float] = Field(None, ge=0)
     q_adm: Optional[float] = Field(None, gt=0, description="Tensión admisible BRUTA del estudio geotécnico (kPa)")
+    talud_frontal: Optional[TaludFrontal] = Field(None, description="Terreno descendente junto a la cimentación; vacío = horizontal")
     q_Rk: Optional[float] = Field(
         None, gt=0, description="Resistencia CARACTERÍSTICA al hundimiento del estudio geotécnico (kPa), sin coeficientes; "
                                 "se divide por γR;v y se compara en ELU. No es la tensión admisible")

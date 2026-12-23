@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 from typing import Optional
 
-from ..analysis.bearing_capacity import _Nc, _Ngamma, _Nq, BearingCapacityFormula, inclination_factors, shape_factors
+from ..analysis.bearing_capacity import _Nc, _Ngamma, _Nq, BearingCapacityFormula, ground_slope_factors, inclination_factors, shape_factors
 from ..analysis.stress import boussinesq_rect_centre
 from ..core.geometry import Column, RectangularFoundation
 from ..design.punching_shear import punching_shear_check
@@ -95,13 +95,17 @@ def hundimiento(z: Zapata, b: _Base, e: Estrato, drenado: bool) -> dict[str, flo
     A = B * L
     if B <= 0:
         return {"R": 0.0, "B": 0.0, "L": L, "A": 0.0}
-    q_ef = tension_efectiva(z, z.D)
+    t_f = z.talud_frontal
+    xi = t_f.angulo if t_f else 0.0
+    gc, gq, gg = ground_slope_factors(xi)
+    q_ef = t_f.q if t_f else tension_efectiva(z, z.D)
     if not drenado:
-        q = q_ef + subpresion(z)
+        q = q_ef if t_f else q_ef + subpresion(z)
         sc = 1 + 0.2 * B / L
         ic = 0.5 * (1 + math.sqrt(max(0.0, 1 - b.H / (A * e.cu))))
-        r = (math.pi + 2) * e.cu * sc * ic + q
-        return dict(R=r * A, B=B, L=L, A=A, V=V, q=q, cu=e.cu, sc=sc, ic=ic, r=r)
+        dq = max(e.gamma, e.gamma_sat or 0.0) * B * math.sin(math.radians(xi))      # ½·γ·B'·Nγ con Nγ = -2·sen ξ (Vesic)
+        r = max((math.pi + 2) * e.cu * sc * ic * gc + q - dq, 0.0)
+        return dict(R=r * A, B=B, L=L, A=A, V=V, q=q, cu=e.cu, sc=sc, ic=ic, gc=gc, dq=dq, r=r)
 
     phi = math.radians(e.phi)
     Nq = _Nq(phi)
@@ -118,10 +122,10 @@ def hundimiento(z: Zapata, b: _Base, e: Estrato, drenado: bool) -> dict[str, flo
     if zw is not None and zw < z.D + B:
         f = max(zw - z.D, 0.0) / B
         g_ef = (e.gamma_sat - GAMMA_W) * (1 - f) + min(e.gamma, e.gamma_sat) * f
-    t = (e.c * Nc * sc * max(ic, 0.0), q_ef * Nq * sq * iq, 0.5 * g_ef * B * Ng * sg * ig)
+    t = (e.c * Nc * sc * max(ic, 0.0) * gc, q_ef * Nq * sq * iq * gq, 0.5 * g_ef * B * Ng * sg * ig * gg)
     r = sum(t)
     return dict(R=r * A, B=B, L=L, A=A, V=V, q=q_ef, c=e.c, phi=e.phi, g_ef=g_ef, Nq=Nq, Nc=Nc, Ng=Ng,
-                sq=sq, sc=sc, sg=sg, iq=iq, ic=ic, ig=ig, r=r)
+                sq=sq, sc=sc, sg=sg, iq=iq, ic=ic, ig=ig, gc=gc, gq=gq, gg=gg, r=r)
 
 
 def hundimiento_critico(z: Zapata) -> Optional[dict]:
@@ -238,7 +242,10 @@ def _geotecnia(z: Zapata, elu: list[_Base], car: list[_Base]) -> list[Comprobaci
     datos = ("hundimiento", "Hundimiento", "EN 1997-1 §6.5.2 y Anexo D")
     zona = estratos_influencia(z)
     sin_datos = [e.nombre for e in zona if e.phi is None and e.cu is None]
-    if not sin_datos:
+    llanos = [e.nombre for e in zona if z.talud_frontal and e.phi is not None and e.phi <= z.talud_frontal.beta]
+    if llanos and not sin_datos:
+        out.append(_sin(*datos, f"φ' no supera la inclinación del talud en: {', '.join(llanos)}. La fórmula no vale."))
+    elif not sin_datos:
         filas = []
         for b in elu:
             if not b.dentro:
@@ -257,6 +264,9 @@ def _geotecnia(z: Zapata, elu: list[_Base], car: list[_Base]) -> list[Comprobaci
         out.append(_comp(*datos, filas, "kN"))
     elif z.q_adm is None and z.q_Rk is None:
         out.append(_sin(*datos, f"Falta φ' o cu en: {', '.join(sin_datos)}. Tampoco hay q_Rk ni tensión admisible."))
+    if z.talud_frontal:
+        out.append(_sin("global", "Estabilidad global junto al talud", "EN 1997-1 §6.5.1 y §11.5.1",
+                        "Hay terreno descendente: comprueba aparte la estabilidad del conjunto talud y cimentación."))
     if z.q_Rk is not None:
         filas = []
         for b in elu:

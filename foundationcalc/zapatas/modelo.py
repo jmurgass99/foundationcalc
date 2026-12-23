@@ -115,6 +115,32 @@ class Estrato(_Base):
     E: Optional[float] = Field(None, gt=0, description="Módulo de deformación (MPa)")
 
 
+class TaludFrontal(_Base):
+    """Terreno que desciende junto a la cimentación.
+
+    Sin más datos, el hundimiento se calcula como si el talud naciera en el borde de la zapata y sin tierras al lado
+    (ξ = β, q = 0). Si el pie queda enterrado o retranqueado, ``xi`` y ``q`` admiten la superficie libre equivalente.
+    """
+
+    beta: float = Field(..., gt=0, le=45, description="Inclinación β (grados)")
+    xi: Optional[float] = Field(None, ge=0, le=45, description="Ángulo ξ de la superficie libre equivalente (grados); vacío = β")
+    q: float = Field(0.0, ge=0, description="Presión sobre la superficie equivalente (kPa); solo con ξ")
+    berma: float = Field(0.0, ge=0, description="Distancia del borde de la zapata a la coronación del talud (m), para la estabilidad global")
+    altura: Optional[float] = Field(None, gt=0, description="Altura del talud (m), para la estabilidad global; vacío = indefinido")
+
+    @model_validator(mode="after")
+    def _equivalente(self):
+        if self.xi is None and self.q:
+            raise ValueError("la presión q del talud solo vale junto con el ángulo equivalente ξ")
+        if self.xi is not None and self.xi > self.beta:
+            raise ValueError("el ángulo equivalente ξ no puede superar el del talud")
+        return self
+
+    @property
+    def angulo(self) -> float:
+        return self.beta if self.xi is None else self.xi
+
+
 class Armado(_Base):
     diametro: float = Field(..., gt=0)
     separacion: float = Field(..., gt=0)
@@ -139,6 +165,7 @@ class Zapata(_Base):
     nivel_freatico: Optional[float] = Field(None, ge=0, description="Profundidad desde la superficie")
     q_adm: Optional[float] = Field(
         None, gt=0, description="Tensión admisible BRUTA del estudio geotécnico (kPa), para cuando no hay φ', c' o cu")
+    talud_frontal: Optional[TaludFrontal] = Field(None, description="Terreno descendente junto a la cimentación; vacío = horizontal")
     q_Rk: Optional[float] = Field(
         None, gt=0, description="Resistencia CARACTERÍSTICA al hundimiento del estudio geotécnico (kPa), sin coeficientes; "
                                 "se divide por γR;v y se compara en ELU. No es la tensión admisible")

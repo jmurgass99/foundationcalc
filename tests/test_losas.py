@@ -139,7 +139,7 @@ def test_perimetros_en_borde_y_esquina():
     p = Placa(8, 8, 0.8, 3e7, 16, 16)
     pz = lc._Punz(l, p, l.apoyos[0], 0.7)
     assert pz.pos == "borde" and pz.beta == 1.4
-    r, u, fr = pz.per[-1]
+    r, u, fr, *_ = pz.per[-1]
     assert u == pytest.approx(0.5 + 2 * 0.5 + math.pi * r, rel=0.01)       # contorno abierto en el borde
     assert fr.sum() * p.a == pytest.approx(0.25 + 3 * 0.5 * r + math.pi * r ** 2 / 2, rel=0.02)
     l = losa(apoyos=[Apoyo(nombre="P", x=0.25, y=0.25, bx=0.5, by=0.5)])

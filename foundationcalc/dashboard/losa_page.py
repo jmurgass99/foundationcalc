@@ -7,7 +7,7 @@ import pandas as pd
 import streamlit as st
 from pydantic import ValidationError
 
-from foundationcalc.dashboard.zapata_page import _COLS_EST, _error, _filas, tabla_comprobaciones
+from foundationcalc.dashboard.zapata_page import _COLS_EST, _error, _filas, tabla_comprobaciones, talud_frontal
 from foundationcalc.losas import Losa, ResultadoLosa, comprobar_losa, dimensionar_canto, memoria_losa_pdf
 from foundationcalc.losas.ejemplo import EJEMPLO
 from foundationcalc.losas.memoria import MAPAS
@@ -38,6 +38,10 @@ def _datos(b: Losa, v: int) -> dict:
 
     num(st, "Resistencia característica al hundimiento q_Rk (kPa)", "q_Rk", 10.0,
         help="Sin coeficientes: se divide por γR;v y se compara en ELU. No es la tensión admisible")
+    def suelto(sitio, etiqueta, x, paso, **kw):
+        return sitio.number_input(etiqueta, value=None if x is None else float(x), step=paso, min_value=0.0, key=f"los_tal_{etiqueta}{v}", **kw)
+
+    d["talud_frontal"] = talud_frontal(st, suelto, b.talud_frontal, f"los{v}")
     with st.expander("Zonas con otro balasto", expanded=bool(b.zonas_ks)):
         cols = ["x0", "x1", "y0", "y1", "ks"]
         zk = pd.DataFrame([z.model_dump() for z in b.zonas_ks], columns=cols).astype(float)

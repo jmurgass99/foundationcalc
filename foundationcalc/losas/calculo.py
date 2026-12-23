@@ -14,7 +14,7 @@ from typing import NamedTuple, Optional
 import numpy as np
 
 from ..analysis.stress import boussinesq_rect_centre
-from ..design.punching_shear import beta_con_momento
+from ..design.punching_shear import _k_tabla_6_1, beta_con_momento
 from ..design.reinforcement import anchorage_length_ec2
 from ..zapatas import calculo as zc
 from ..zapatas.combinaciones import _num, selecciones
@@ -86,7 +86,7 @@ def como_zapata(l: Losa) -> Zapata:
             acc.append(Accion(nombre=h.nombre, tipo=h.tipo, categoria=h.categoria, psi=h.psi, grupo=h.grupo, **resultante(l, i)))
     return Zapata(nombre=l.nombre, Lx=l.Lx, Ly=l.Ly, h=l.h, D=l.D, pilar_x=lado, pilar_y=lado, fck=l.fck, fyk=l.fyk,
                   recubrimiento=l.recubrimiento, gamma_hormigon=l.gamma_hormigon, gamma_relleno=0.0, estratos=l.estratos,
-                  nivel_freatico=l.nivel_freatico, q_adm=l.q_adm, q_Rk=l.q_Rk, acciones=acc, combinaciones=comb,
+                  nivel_freatico=l.nivel_freatico, q_adm=l.q_adm, q_Rk=l.q_Rk, talud_frontal=l.talud_frontal, acciones=acc, combinaciones=comb,
                   hormigonada_in_situ=l.hormigonada_in_situ, wk_max=l.wk_max, coeficientes=l.coeficientes)
 
 
@@ -360,30 +360,47 @@ class _Punz:
         m = 5
         sx = ((np.arange(p.nx * m) + 0.5) / m * p.dx)[None, :]
         sy = ((np.arange(p.ny * m) + 0.5) / m * p.dy)[:, None]
-        self.per = []                       # (distancia, perímetro, fracción de cada elemento dentro)
+        self.xc, self.yc = p.xc, p.yc
+        self.per = []                       # (distancia, perímetro, fracción de cada elemento dentro, centro, ∫|e|·dl en X e Y)
         for x0, x1, y0, y1 in ([caja, abierta] if cerca else [caja]):
             dist = np.hypot(np.maximum(np.maximum(x0 - sx, sx - x1), 0), np.maximum(np.maximum(y0 - sy, sy - y1), 0))
             for r in np.linspace(0.25 * d, 2 * d, 8):
-                u = self._perimetro(l, x0, x1, y0, y1, r)
+                c = self._contorno(l, x0, x1, y0, y1, r)
+                u = float(c[:, 2].sum())
                 if u > 0.05 * d:
                     fr = (dist <= r).reshape(p.ny, m, p.nx, m).mean(axis=(1, 3)).ravel()
-                    self.per.append((float(r), u, fr))
+                    g = c[:, :2].T @ c[:, 2] / u
+                    W = np.abs(c[:, :2] - g).T @ c[:, 2]
+                    self.per.append((float(r), u, fr, g, W))
 
     @staticmethod
-    def _perimetro(l: Losa, x0, x1, y0, y1, r) -> float:
-        """Longitud, dentro de la losa, del contorno a distancia r del rectángulo."""
-        eps = 1e-9
-        t = np.linspace(0, math.pi / 2, 181)
-        t = (t[:-1] + t[1:]) / 2
-        u = 0.0
-        for cond, largo in ((y0 - r > eps, x1 - x0), (y1 + r < l.Ly - eps, x1 - x0), (x0 - r > eps, y1 - y0), (x1 + r < l.Lx - eps, y1 - y0)):
-            u += largo if cond else 0.0
+    def _contorno(l: Losa, x0, x1, y0, y1, r) -> np.ndarray:
+        """Contorno a distancia r del rectángulo, dentro de la losa: filas (x, y, longitud)."""
+        eps, n, filas = 1e-9, 100, []
+        t = (np.arange(n) + 0.5) / n
+        for xa, ya, xb, yb in ((x0, y0 - r, x1, y0 - r), (x0, y1 + r, x1, y1 + r), (x0 - r, y0, x0 - r, y1), (x1 + r, y0, x1 + r, y1)):
+            filas.append(np.column_stack([xa + (xb - xa) * t, ya + (yb - ya) * t, np.full(n, math.hypot(xb - xa, yb - ya) / n)]))
+        t = t * math.pi / 2
         for cx, sgx in ((x0, -1), (x1, 1)):
             for cy, sgy in ((y0, -1), (y1, 1)):
-                X, Y = cx + sgx * r * np.cos(t), cy + sgy * r * np.sin(t)
-                dentro = (X > eps) & (X < l.Lx - eps) & (Y > eps) & (Y < l.Ly - eps)
-                u += r * math.pi / 2 * dentro.mean()
-        return u
+                filas.append(np.column_stack([cx + sgx * r * np.cos(t), cy + sgy * r * np.sin(t), np.full(n, r * math.pi / 2 / n)]))
+        c = np.vstack(filas)
+        return c[(c[:, 0] > eps) & (c[:, 0] < l.Lx - eps) & (c[:, 1] > eps) & (c[:, 1] < l.Ly - eps)]
+
+    def tension(self, i: int, N: float, Mx: float, My: float, neta: np.ndarray) -> tuple[float, float]:
+        """(tensión de punzonamiento, β) en el perímetro ``i``.
+
+        El momento es el de equilibrio de lo que encierra el perímetro, respecto al centro de este: en borde y esquina el
+        pilar queda fuera de ese centro y, aunque llegue sin momento, el cortante no se reparte por igual (EN 1992-1-1 §6.4.3(3)-(4)).
+        """
+        _, u, fr, (gx, gy), (Wx, Wy) = self.per[i]
+        a, f = self.a, fr * neta
+        V = max(N - max(float(f.sum()), 0.0), 0.0)
+        ex = My + N * (a.x - gx) - float(f @ (self.xc - gx))
+        ey = Mx + N * (a.y - gy) - float(f @ (self.yc - gy))
+        v = V + u * (_k_tabla_6_1(a.bx / a.by) * abs(ex) / Wx + _k_tabla_6_1(a.by / a.bx) * abs(ey) / Wy)
+        v = max(v, self.beta * V)
+        return v / (u * self.d), (v / V if V > 0 else math.inf)
 
 
 def _hormigon(l: Losa, an: _Analisis, combs: dict[str, list[Comb]]):
@@ -455,12 +472,8 @@ def _hormigon(l: Losa, an: _Analisis, combs: dict[str, list[Comb]]):
                     if N <= 0:
                         pe["traccion"] = True
                         continue
-                    for r, u, fr in pz.per:
-                        V = N - max(float(fr @ neta), 0.0)
-                        if V <= 0:
-                            continue
-                        b = max(pz.beta, beta_con_momento(a.bx, a.by, r, V, Mx_kNm=Mx, My_kNm=My))
-                        v = b * V / (u * dm)
+                    for i, (r, *_) in enumerate(pz.per):
+                        v, b = pz.tension(i, N, Mx, My, neta)
                         if v * r > pe.get("vr", 0.0):   # resistencia ∝ 2d/r: manda el mayor v·r
                             pe.update(vr=v * r, v=v, r=r, b=b, comb=c.nombre, suelo=s.nombre)
                     b0 = max(pz.beta, beta_con_momento(a.bx, a.by, 0.25 * dm, N, Mx_kNm=Mx, My_kNm=My))
@@ -524,13 +537,16 @@ def _hormigon(l: Losa, an: _Analisis, combs: dict[str, list[Comb]]):
         if "v" in pe:
             Rd = vrd(rho) * 2 * dm / pe["r"]
             filas.append((pe["v"] / Rd, pe["v"], Rd, pe["comb"],
-                          f"pilar «{a.nombre}» ({pz.pos}), a {_n(pe['r'])} m de la cara, β = {_n(pe['b'])}; {pe['suelo']}"))
+                          f"pilar «{a.nombre}» ({pz.pos}), a {_n(pe['r'])} m de la cara, β = {_n(pe['b']) if pe['b'] < 100 else '> 100'}; {pe['suelo']}"))
         if "v0" in pe:
             filas0.append((pe["v0"] / vmax, pe["v0"], vmax, pe["comb0"], f"pilar «{a.nombre}» ({pz.pos})"))
     if filas:
         comp.append(zc._comp("punzonamiento", "Punzonamiento", "EN 1992-1-1 §6.4.4(2)", filas, "kPa"))
     if filas0:
         comp.append(zc._comp("biela", "Punzonamiento en la cara del pilar", "EN 1992-1-1 §6.4.5(3)", filas0, "kPa"))
+    if any(f[0] > 1 for f, pz in zip(filas, [pz for pz, pe in zip(punz, peor) if "v" in pe]) if pz.pos != "interior"):
+        avisos.append("En pilares de borde o esquina el punzonamiento lo manda la excentricidad respecto al perímetro. Se arregla con más "
+                      "vuelo de losa, más canto o armadura transversal, que aquí no se dimensiona.")
     if muros:
         avisos.append("No se comprueba el punzonamiento en extremos y esquinas de muros: " + ", ".join(a.nombre for a in muros) + ".")
     peor_cp = min((m["contacto"] for m in modelos if m["tipo"] == "ELS-cp"), default=1.0)

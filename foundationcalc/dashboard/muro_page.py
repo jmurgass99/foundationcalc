@@ -6,7 +6,7 @@ import pandas as pd
 import streamlit as st
 from pydantic import ValidationError
 
-from foundationcalc.dashboard.zapata_page import _COLS_EST, _error, _filas, tabla_comprobaciones
+from foundationcalc.dashboard.zapata_page import _COLS_EST, _error, _filas, tabla_comprobaciones, talud_frontal
 from foundationcalc.muros import CoeficientesMuro, Estrato, Muro, ResultadoMuro, comprobar_muro, memoria_muro_pdf
 
 EJEMPLO = Muro(
@@ -41,6 +41,10 @@ def _datos(b: Muro, v: int) -> dict:
     num(c[0], "Agua en el trasdós (m)", "agua_trasdos", 0.1, help="Sobre el plano de apoyo; 0 = trasdós drenado")
     num(c[1], "Agua delante (m)", "agua_delante", 0.1, help="Sobre el plano de apoyo")
     num(c[2], "Freático bajo la base (m)", "freatico_bajo_base", 0.1, help="Solo con el trasdós drenado; vacío si no hay")
+    def suelto(sitio, etiqueta, x, paso, **kw):
+        return sitio.number_input(etiqueta, value=None if x is None else float(x), step=paso, min_value=0.0, key=f"muro_tal_{etiqueta}{v}", **kw)
+
+    d["talud_frontal"] = talud_frontal(st, suelto, b.talud_frontal, f"muro{v}", True)
     num(st, "Resistencia característica al hundimiento q_Rk (kPa)", "q_Rk", 10.0,
         help="Del estudio geotécnico, sin coeficientes: se divide por γR;v y se compara en ELU. No es la tensión admisible")
 

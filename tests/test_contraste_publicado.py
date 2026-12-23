@@ -2,7 +2,8 @@
 
 - Bond y Harris, *Decoding Eurocode 7* (2008): zapata en arena, muro en T sobre arcilla y pilotes CFA con CPT, DA-2
   con los coeficientes recomendados de la norma.
-- Ministerio de Transportes, guía de cimentaciones superficiales con Eurocódigo 7 (2022), caso 1, sin drenaje.
+- Ministerio de Transportes, guía de cimentaciones superficiales con Eurocódigo 7 (2022), caso 1, estribo junto a un talud 2H:1V.
+- Anejo de cimentación de estructuras de la A-54, paso superior 1.0: factores de talud.
 """
 
 import math
@@ -11,7 +12,8 @@ import numpy as np
 import pytest
 
 from foundationcalc import losas, muros, pilotes, zapatas
-from foundationcalc.zapatas import Accion, Coeficientes, CombinacionDirecta, Estrato, Zapata
+from foundationcalc.analysis.bearing_capacity import ground_slope_factors
+from foundationcalc.zapatas import Accion, Coeficientes, CombinacionDirecta, Estrato, TaludFrontal, Zapata
 from foundationcalc.zapatas.calculo import hundimiento_critico, peso
 
 UNO = (1.0, 1.0, 1.0)
@@ -51,15 +53,23 @@ def test_pilotes_cfa_bond_harris():
     (6186, 64, 469, 524, 6287, 1.043, 0.964, 674), (2718, 108, 484, 40, 2567, 1.045, 0.965, 676),
     (4591, 212, 479, 269, 5975, 1.046, 0.958, 672), (5722, 137, 476, 444, 8143, 1.047, 0.959, 673)])
 def test_estribo_sin_drenaje_guia_del_ministerio(V, Hl, Hb, Mb, Ml, sc, ic, qk):
-    base = dict(Lx=2.3, Ly=12, h=0.5, D=0.5, pilar_x=0.5, pilar_y=0.5, estratos=[Estrato(espesor=12, gamma=1e-6, cu=160)])
+    base = dict(talud_frontal=TaludFrontal(beta=math.degrees(math.atan(0.5)), altura=8), Lx=2.3, Ly=12, h=0.5, D=0.5, pilar_x=0.5, pilar_y=0.5, estratos=[Estrato(espesor=12, gamma=1e-6, cu=160)])
     w = peso(Zapata(**base, combinaciones=[CombinacionDirecta(nombre="x", tipo="ELU")]))
     c = Coeficientes(gamma_G=1.0)
     z = Zapata(**base, coeficientes=c, combinaciones=[CombinacionDirecta(
         nombre="x", tipo="ELU", N=V - w, Vx=Hb, Vy=Hl, My=Mb - Hb * 0.5, Mx=Ml - Hl * 0.5)])
     r = hundimiento_critico(z)
-    assert (r["sc"], r["ic"]) == pytest.approx((sc, ic), abs=0.0015)
-    # La guía multiplica además por 0,815, el factor de talud del terreno, que la herramienta no tiene
-    assert r["r"] * 0.815 == pytest.approx(qk, abs=1)
+    assert (r["sc"], r["ic"], r["gc"]) == pytest.approx((sc, ic, 0.815), abs=0.0015)
+    assert r["r"] == pytest.approx(qk, abs=1)
+
+
+@pytest.mark.parametrize("xi,gc,gq", [
+    (12.14, 0.915, 0.566), (12.25, 0.914, 0.563), (12.22, 0.915, 0.564), (12.24, 0.915, 0.563), (12.16, 0.915, 0.566),   # guía, tabla 17
+    (17.96, 0.87, 0.41), (22.92, 0.84, 0.30)])                                                                          # A-54, PS 1.0
+def test_factores_de_talud_publicados(xi, gc, gq):
+    c, q, g = ground_slope_factors(xi)
+    tol = 0.0011 if xi < 15 else 0.0055
+    assert (c, q, g) == pytest.approx((gc, gq, gq), abs=tol)
 
 
 def test_q_Rk_no_es_tension_admisible():
@@ -85,6 +95,78 @@ def test_q_Rk_en_muro():
     assert c.Rd == pytest.approx(500 / 2.15)
     ref = muros.comprobar_muro(m.model_copy(update={"estratos": [Estrato(espesor=20, gamma=19, phi=60 / 2)]}))
     assert c.Ed >= ref["hundimiento"].Ed - 1e-6         # misma V/B', y aquí la máxima de todos los casos
+
+
+def test_zapata_junto_a_talud_a_mano():
+    base = dict(Lx=2.0, Ly=3.0, h=0.6, D=1.5, pilar_x=0.4, pilar_y=0.4, acciones=[Accion(nombre="G", tipo="G", N=300)])
+    arena = Estrato(espesor=20, gamma=19, phi=35)
+    llano = zapatas.comprobar(Zapata(**base, estratos=[arena]))
+    r = zapatas.comprobar(Zapata(**base, estratos=[arena], talud_frontal=TaludFrontal(beta=20)))
+    assert llano["hundimiento"].estado.value == "CUMPLE"
+    assert r.estado != "CUMPLE" and r["global"].estado.value == "NO COMPROBADO"
+    Nq = math.exp(math.pi * math.tan(math.radians(35))) * math.tan(math.radians(62.5)) ** 2
+    Ng = 2 * (Nq - 1) * math.tan(math.radians(35))
+    q = 0.5 * 19 * 2 * Ng * (1 - 0.3 * 2 / 3) * (1 - 0.5 * math.tan(math.radians(20))) ** 5       # sin tierras al lado
+    assert r["hundimiento"].Rd == pytest.approx(q * 6 / 2.15, rel=1e-6)
+    # Con la superficie equivalente vuelve a contar la presión que se le dé
+    e = hundimiento_critico(Zapata(**base, estratos=[arena], talud_frontal=TaludFrontal(beta=20, xi=0, q=1.5 * 19)))
+    assert e["r"] == pytest.approx(hundimiento_critico(llano.zapata)["r"])
+    # A corto plazo, Nγ = -2·sen β resta γ·B·sen β
+    u = hundimiento_critico(Zapata(**base, estratos=[Estrato(espesor=20, gamma=19, cu=60)], talud_frontal=TaludFrontal(beta=20)))
+    assert u["r"] == pytest.approx((math.pi + 2) * 60 * (1 + 0.2 * 2 / 3) * (1 - 0.4 * math.radians(20)) - 19 * 2 * math.sin(math.radians(20)))
+    # Un talud más inclinado que φ' no se da por bueno
+    m = zapatas.comprobar(Zapata(**base, estratos=[arena], talud_frontal=TaludFrontal(beta=36)))
+    assert m["hundimiento"].estado.value == "NO COMPROBADO"
+    with pytest.raises(ValueError, match="ángulo equivalente"):
+        TaludFrontal(beta=20, q=5)
+
+
+def test_muro_con_talud_delante():
+    base = dict(H=4, e_coronacion=0.3, e_base=0.4, puntera=0.8, talon=2.4, canto=0.5, sobrecarga=10,
+                relleno=Estrato(espesor=10, gamma=18, phi=32))
+    calc = lambda t, **e: muros.comprobar_muro(muros.Muro(**base, estratos=[Estrato(espesor=20, gamma=19, **e)], talud_frontal=t))  # noqa: E731
+    llano, t = calc(None, phi=38), calc(TaludFrontal(beta=20, altura=3), phi=38)
+    # Mismas acciones; con q = 0 solo queda el término de peso, multiplicado por gγ
+    g = (1 - 0.5 * math.tan(math.radians(20))) ** 5
+    solo_peso = calc(TaludFrontal(beta=20, xi=0, altura=3), phi=38)
+    assert t["hundimiento"].Ed == pytest.approx(llano["hundimiento"].Ed)
+    assert t["hundimiento"].Rd == pytest.approx(solo_peso["hundimiento"].Rd * g, rel=1e-6)
+    assert t["hundimiento"].Rd < 0.45 * llano["hundimiento"].Rd
+    # Un talud lejano no cambia la estabilidad global; uno junto a la puntera la empeora
+    lejos = calc(TaludFrontal(beta=20, altura=3, berma=200), phi=38)
+    assert lejos["global"].aprovechamiento == pytest.approx(llano["global"].aprovechamiento, rel=1e-6)
+    assert t["global"].aprovechamiento > 1.1 * llano["global"].aprovechamiento
+    with pytest.raises(ValueError, match="pasivo"):
+        muros.Muro(**base, estratos=[Estrato(espesor=20, gamma=19, phi=38)], talud_frontal=TaludFrontal(beta=20), pasivo=True)
+
+
+def test_punzonamiento_de_esquina_en_equilibrio():
+    """Pilar de esquina sin momento propio y presión uniforme: el momento respecto al perímetro, por integración directa."""
+    from foundationcalc.losas.calculo import _Punz
+    from foundationcalc.losas.placa import Placa
+
+    l = _losa().model_copy(update={"apoyos": [losas.Apoyo(nombre="E", x=0.3, y=0.5, bx=0.6, by=1.0)]})
+    p, d, N, q = Placa(12, 8, 1.0, 3e7, 48, 32), 0.9, 2400.0, 150.0
+    pz = _Punz(l, p, l.apoyos[0], d)
+    v, beta = pz.tension(len(pz.per) - 1, N, 0.0, 0.0, np.full(p.ne, q * p.a))
+    r = 2 * d
+    # Perímetro abierto: recto de 1,0 m, recto de 0,6 m y cuarto de círculo con centro en (0,6; 1,0)
+    t = (np.arange(20000) + 0.5) / 20000
+    x = np.r_[np.full(20000, 0.6 + r), 0.6 * t, 0.6 + r * np.cos(t * math.pi / 2)]
+    y = np.r_[t, np.full(20000, 1.0 + r), 1.0 + r * np.sin(t * math.pi / 2)]
+    dl = np.repeat([1.0, 0.6, r * math.pi / 2], 20000) / 20000
+    u = dl.sum()
+    gx, gy = x @ dl / u, y @ dl / u
+    # Área encerrada: rectángulo, dos franjas y cuarto de círculo
+    zonas = [(0.6 * 1.0, 0.3, 0.5), (r * 1.0, 0.6 + r / 2, 0.5), (0.6 * r, 0.3, 1.0 + r / 2),
+             (math.pi * r * r / 4, 0.6 + 4 * r / 3 / math.pi, 1.0 + 4 * r / 3 / math.pi)]
+    V = N - q * sum(a for a, _, _ in zonas)
+    Mx = N * (0.3 - gx) - q * sum(a * (cx - gx) for a, cx, _ in zonas)
+    My = N * (0.5 - gy) - q * sum(a * (cy - gy) for a, _, cy in zonas)
+    kx, ky = 0.45 + 0.15 * (0.6 - 0.5) / 0.5, 0.6 + 0.1 * (1 / 0.6 - 1)        # Tabla 6.1, interpolada
+    mano = (V + u * (kx * abs(Mx) / (np.abs(x - gx) @ dl) + ky * abs(My) / (np.abs(y - gy) @ dl))) / (u * d)
+    assert v == pytest.approx(mano, rel=0.01)
+    assert beta > 1.5
 
 
 def _losa(**kw):
@@ -118,3 +200,19 @@ def test_zonas_de_balasto_iguales_no_cambian_nada_y_errores():
         _losa(zonas_ks=[losas.ZonaBalasto(x0=1, x1=13, y0=1, y1=5, ks=10000)])
     with pytest.raises(ValueError, match="falta ks"):
         losas.Losa.model_validate(_losa(zonas_ks=[losas.ZonaBalasto(x0=1, x1=5, y0=1, y1=5, ks=1e4)]).model_dump() | {"ks": None})
+
+
+def test_talud_en_las_paginas_y_en_la_memoria(tmp_path):
+    from streamlit.testing.v1 import AppTest
+
+    for p in ("zapata", "muro", "losa"):
+        at = AppTest.from_string(f"from foundationcalc.dashboard.{p}_page import pagina\npagina()", default_timeout=120).run()
+        next(c for c in at.checkbox if c.label.startswith("El terreno baja")).check().run()
+        next(n for n in at.number_input if n.label.startswith("Inclinación β")).set_value(20.0).run()
+        assert not at.exception, p
+    z = Zapata(Lx=2, Ly=3, h=0.6, D=1.5, pilar_x=0.4, pilar_y=0.4, estratos=[Estrato(espesor=20, gamma=19, phi=35, cu=50)],
+               acciones=[Accion(nombre="G", tipo="G", N=300)], talud_frontal=TaludFrontal(beta=20))
+    m = muros.Muro(H=4, e_coronacion=0.3, e_base=0.4, puntera=0.8, talon=2.4, canto=0.5, relleno=Estrato(espesor=10, gamma=18, phi=32),
+                   estratos=[Estrato(espesor=20, gamma=19, phi=38)], talud_frontal=TaludFrontal(beta=20, altura=3, berma=1))
+    pdfs = [zapatas.memoria_pdf(zapatas.comprobar(z)), muros.memoria_muro_pdf(muros.comprobar_muro(m))]
+    assert all(b[:4] == b"%PDF" for b in pdfs)

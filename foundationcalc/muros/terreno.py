@@ -39,13 +39,18 @@ class Seccion:
         m = self.m
         largo = np.inf if m.talud_longitud is None else m.talud_longitud
         tras = self.y_cor + np.clip(x - self.x_tras, 0, largo) * math.tan(math.radians(m.talud))
-        return np.where(x < m.puntera, m.D, tras)
+        delante, t = m.D, m.talud_frontal
+        if t:
+            baja = np.maximum(-x - t.berma, 0) * math.tan(math.radians(t.beta))
+            delante = m.D - np.minimum(baja, np.inf if t.altura is None else t.altura)
+        return np.where(x < m.puntera, delante, tras)
 
     def agua(self, x):
         """Cota de la línea piezométrica, recta bajo la base entre los dos niveles."""
         m = self.m
         if m.agua_trasdos > 0:
-            return m.agua_delante + (m.agua_trasdos - m.agua_delante) * np.clip(x / m.B, 0, 1)
+            y = m.agua_delante + (m.agua_trasdos - m.agua_delante) * np.clip(x / m.B, 0, 1)
+            return np.where(x < 0, np.minimum(y, self.superficie(x)), y) if m.talud_frontal else y
         return np.full_like(x, -1e6 if m.freatico_bajo_base is None else -m.freatico_bajo_base)
 
     def presion(self, x, y):
@@ -60,7 +65,8 @@ class Seccion:
             mojado = np.clip(np.minimum(b, yw) - a, 0.0, alto)
             return e.gamma * (alto - mojado) + (e.gamma_sat or e.gamma) * mojado
 
-        W = sum(tramo(e, np.maximum(y, lo), np.full_like(x, hi)) for e, lo, hi in _limites(m))
+        # Con talud delante, la superficie puede quedar por debajo del plano de apoyo
+        W = sum(tramo(e, np.maximum(y, lo), np.where(x < 0, np.minimum(ys, hi), hi)) for e, lo, hi in _limites(m))
         y0 = np.maximum(y, 0.0)
         gc = m.gamma_hormigon
         en_base = (x >= 0) & (x <= m.B)

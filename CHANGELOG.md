@@ -19,6 +19,9 @@
   refuerzos, fisuración, cortante y punzonamiento; búsqueda de canto, memoria PDF y página web.
 - `q_Rk` en `zapatas`, `muros` y `losas`: resistencia característica al hundimiento del estudio geotécnico, comprobada en ELU con γR;v.
   Antes solo cabía `q_adm`, que se compara en ELS.
+- `talud_frontal` en `zapatas`, `muros` y `losas`: terreno descendente junto a la cimentación. Reduce el hundimiento con factores que
+  reproducen los valores publicados por el Ministerio de Transportes. En muros entra también en la estabilidad global; en zapatas y
+  losas esta queda sin comprobar y el resultado es INCOMPLETO.
 - `losas`: `zonas_ks`, rectángulos con otro módulo de balasto.
 - Contraste con ejemplos publicados de zapata, muro y pilotes (`tests/test_contraste_publicado.py`).
 - `pile_capacity_multi`: código `ES`, con γ = 1,55 y coeficiente de modelo 1,40.
@@ -27,6 +30,9 @@
 
 ### Corregido
 
+- **Punzonamiento de `losas` en pilares de borde y esquina, del lado inseguro**: solo se usaba β = 1,40 o 1,50. Ahora se toma el momento de
+  equilibrio respecto al centro del perímetro. **Cambia resultados**: losas con pilares en el borde pueden pasar a NO CUMPLE. El
+  ejemplo ha tenido que ganar 1 m de vuelo.
 - `analysis.mat_foundation`: un ciclo en el despegue se daba siempre por convergido, aunque quedaran muelles traccionados.
 - **`services.piles` y `/api/piles/axial`** trataban `layers_qu_kPa` (compresión simple) como cu y daban el doble de resistencia.
   **Cambia resultados**: ahora cu = qu/2; si el dato es cu, usa `layers_cu_kPa`. Tampoco se cuenta ya el terreno bajo la punta.
