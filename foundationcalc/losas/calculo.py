@@ -339,15 +339,18 @@ def _cortante_medio(p: Placa, R: np.ndarray, ancho: float) -> np.ndarray:
 
 
 class _Punz:
-    """Perímetros de control de un pilar. Con bordes a menos de 2d se prueba también el perímetro abierto hasta el borde."""
+    """Perímetros de control de un pilar.
+
+    Se prueba también el perímetro abierto hasta un borde, o hasta dos que formen esquina, cuando a 2d abrirlo hacia cada borde lo
+    acorta (EN 1992-1-1 §6.4.2(4)), y siempre con bordes a menos de 2d. Si por alcanzar un borde lejano encierra otro apoyo no se cuenta: ya no es la rotura de un
+    pilar, y esa sección la cubre el cortante a lo ancho.
+    """
 
     def __init__(self, l: Losa, p: Placa, a: Apoyo, d: float):
         self.a, self.d = a, d
         libre = dict(o=a.x - a.bx / 2, e=l.Lx - a.x - a.bx / 2, s=a.y - a.by / 2, n=l.Ly - a.y - a.by / 2)
         cerca = {k for k, v in libre.items() if v < 2 * d}
         self.ex, self.ey = bool(cerca & {"o", "e"}), bool(cerca & {"s", "n"})
-        self.beta = 1.5 if self.ex and self.ey else 1.4 if (self.ex or self.ey) else 1.15
-        self.pos = "esquina" if self.ex and self.ey else "borde" if (self.ex or self.ey) else "interior"
         self.u0 = 2 * (a.bx + a.by)
         if self.ex and self.ey:
             self.u0 = min(3 * d, a.bx + a.by)
@@ -355,14 +358,16 @@ class _Punz:
             c1, c2 = (a.bx, a.by) if self.ex else (a.by, a.bx)
             self.u0 = min(c2 + 3 * d, c2 + 2 * c1)
         caja = [a.x - a.bx / 2, a.x + a.bx / 2, a.y - a.by / 2, a.y + a.by / 2]
-        abierta = [0.0 if "o" in cerca else caja[0], l.Lx if "e" in cerca else caja[1],
-                   0.0 if "s" in cerca else caja[2], l.Ly if "n" in cerca else caja[3]]
+        cajas, abiertos = self._cajas(l, caja, cerca)
+        x, y = bool(abiertos & {"o", "e"}), bool(abiertos & {"s", "n"})
+        self.beta = 1.5 if x and y else 1.4 if (x or y) else 1.15
+        self.pos = "esquina" if x and y else "borde" if (x or y) else "interior"
         m = 5
         sx = ((np.arange(p.nx * m) + 0.5) / m * p.dx)[None, :]
         sy = ((np.arange(p.ny * m) + 0.5) / m * p.dy)[:, None]
         self.xc, self.yc = p.xc, p.yc
         self.per = []                       # (distancia, perímetro, fracción de cada elemento dentro, centro, ∫|e|·dl en X e Y)
-        for x0, x1, y0, y1 in ([caja, abierta] if cerca else [caja]):
+        for x0, x1, y0, y1 in cajas:
             dist = np.hypot(np.maximum(np.maximum(x0 - sx, sx - x1), 0), np.maximum(np.maximum(y0 - sy, sy - y1), 0))
             for r in np.linspace(0.25 * d, 2 * d, 8):
                 c = self._contorno(l, x0, x1, y0, y1, r)
@@ -372,6 +377,32 @@ class _Punz:
                     g = c[:, :2].T @ c[:, 2] / u
                     W = np.abs(c[:, :2] - g).T @ c[:, 2]
                     self.per.append((float(r), u, fr, g, W))
+
+    def _cajas(self, l: Losa, caja: list[float], cerca: set[str]) -> tuple[list[list[float]], set[str]]:
+        """Rectángulos desde los que se miden los perímetros (el pilar, y el pilar prolongado hasta los bordes) y bordes que cuentan."""
+        r = 2 * self.d
+
+        def abrir(lados):
+            c = [0.0 if "o" in lados else caja[0], l.Lx if "e" in lados else caja[1],
+                 0.0 if "s" in lados else caja[2], l.Ly if "n" in lados else caja[3]]
+            return c, float(self._contorno(l, *c, r)[:, 2].sum())
+
+        def encierra_otro(c):
+            return any(math.hypot(max(c[0] - b.x - b.bx / 2, b.x - b.bx / 2 - c[1], 0),
+                                  max(c[2] - b.y - b.by / 2, b.y - b.by / 2 - c[3], 0)) < r for b in l.apoyos if b is not self.a)
+
+        cerrado = abrir("")[1]
+        proximos = [k for k in "oesn" if k in cerca or abrir(k)[1] < cerrado - 1e-6]
+        grupos = [{k} for k in proximos] + [{a, b} for a in proximos for b in proximos if a in "oe" and b in "sn"]
+        if cerca and cerca not in grupos:
+            grupos.append(cerca)
+        cajas, abiertos = [caja], set()
+        for lados in grupos:
+            c, u = abrir(lados)
+            if lados == cerca or (u > 0.05 * self.d and not encierra_otro(c)):
+                cajas.append(c)
+                abiertos |= lados
+        return cajas, abiertos
 
     @staticmethod
     def _contorno(l: Losa, x0, x1, y0, y1, r) -> np.ndarray:
@@ -544,6 +575,13 @@ def _hormigon(l: Losa, an: _Analisis, combs: dict[str, list[Comb]]):
         comp.append(zc._comp("punzonamiento", "Punzonamiento", "EN 1992-1-1 §6.4.4(2)", filas, "kPa"))
     if filas0:
         comp.append(zc._comp("biela", "Punzonamiento en la cara del pilar", "EN 1992-1-1 §6.4.5(3)", filas0, "kPa"))
+    borde = [(f[0], a.nombre) for f, a, pz in zip(filas, [a for a, pe in zip(pilares, peor) if "v" in pe],
+                                                  [pz for pz, pe in zip(punz, peor) if "v" in pe]) if pz.pos != "interior"]
+    if borde and max(borde)[0] <= 1:
+        comp.append(zc._sin("punzonamiento_borde", "Punzonamiento en borde y esquina, contraste", "EN 1992-1-1 §6.4.3",
+                            f"Cumple con el cálculo propio (máximo {_n(max(borde)[0])}, pilar «{max(borde)[1]}»), pero el método no está "
+                            "contrastado con un ejemplo publicado y frente a un programa comercial dio hasta 1,6 veces menos. Compruébalo aparte: "
+                            + ", ".join(b for _, b in borde) + "."))
     if any(f[0] > 1 for f, pz in zip(filas, [pz for pz, pe in zip(punz, peor) if "v" in pe]) if pz.pos != "interior"):
         avisos.append("En pilares de borde o esquina el punzonamiento lo manda la excentricidad respecto al perímetro. Se arregla con más "
                       "vuelo de losa, más canto o armadura transversal, que aquí no se dimensiona.")

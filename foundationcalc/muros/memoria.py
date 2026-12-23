@@ -11,7 +11,7 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.platypus import KeepTogether, PageBreak, Spacer
 
-from ..zapatas.memoria import _H1, _H2, COLOR, _montar, _p, _tabla, _tabla_comprobaciones, n
+from ..zapatas.memoria import _H1, _H2, COLOR, _montar, _p, _tabla, _tabla_comprobaciones, n, ORIGEN_TALUD
 from .modelo import ResultadoMuro
 from .terreno import Seccion
 
@@ -89,7 +89,7 @@ def _muro(r: ResultadoMuro) -> list:
     s.append(_p("Terreno de delante: " + ("horizontal." if t is None else
                 f"desciende con β = {n(t.beta, 1)}°, a {n(t.berma)} m de la puntera, "
                 + ("sin límite de altura" if t.altura is None else f"con {n(t.altura)} m de altura")
-                + f". Hundimiento con ξ = {n(t.angulo, 1)}° y q = {n(t.q, 1)} kPa.")))
+                + f". Hundimiento con ξ = {n(t.angulo, 1)}° y q = {n(t.q, 1)} kPa. " + ORIGEN_TALUD)))
     if m.q_Rk is not None:
         s.append(_p(f"Resistencia característica al hundimiento del estudio: q_Rk = {n(m.q_Rk, 0)} kPa."))
     s.append(_tabla(["Estrato", "Espesor (m)", "γ (kN/m³)", "γsat", "φ' (°)", "c' (kPa)", "cu (kPa)", "E (MPa)"],

@@ -33,6 +33,10 @@
 - **Punzonamiento de `losas` en pilares de borde y esquina, del lado inseguro**: solo se usaba β = 1,40 o 1,50. Ahora se toma el momento de
   equilibrio respecto al centro del perímetro. **Cambia resultados**: losas con pilares en el borde pueden pasar a NO CUMPLE. El
   ejemplo ha tenido que ganar 1 m de vuelo.
+- **`losas`: pilares entre 2d y algo más de 3d del borde contaban como interiores, del lado inseguro.** Ahora son de borde o esquina si abrir el
+  perímetro lo acorta (EN 1992-1-1 §6.4.2(4)). **Cambia resultados.** Además, si el punzonamiento de borde o esquina cumple, el resultado
+  es INCOMPLETO mientras no se contraste; el ejemplo pasa a INCOMPLETO.
+- Las memorias PDF dicen que los factores de talud se han deducido de valores publicados, no de la fórmula original.
 - `analysis.mat_foundation`: un ciclo en el despegue se daba siempre por convergido, aunque quedaran muelles traccionados.
 - **`services.piles` y `/api/piles/axial`** trataban `layers_qu_kPa` (compresión simple) como cu y daban el doble de resistencia.
   **Cambia resultados**: ahora cu = qu/2; si el dato es cu, usa `layers_cu_kPa`. Tampoco se cuenta ya el terreno bajo la punta.

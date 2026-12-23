@@ -123,9 +123,9 @@ def test_resultante_y_hundimiento_a_mano(base):
 
 def test_punzonamiento_a_mano():
     """Losa muy rígida: presión casi uniforme, y vale N·(1 − A_int/A) en cada perímetro."""
-    r = comprobar_losa(losa(h=1.2, ks=2000.0, variacion_ks=1.0, estratos=[ARCILLA.model_copy(update={"E": None})], malla=0.4))
+    r = comprobar_losa(losa(h=1.1, ks=2000.0, variacion_ks=1.0, estratos=[ARCILLA.model_copy(update={"E": None})], malla=0.4))
     N = 1.35 * 2000 + 1.5 * 600
-    d = 1.2 - 0.05 - 0.02
+    d = 1.1 - 0.05 - 0.02
     c = r["punzonamiento"]
     a = float(c.detalle.split(" a ")[1].split(" m")[0].replace(",", "."))
     a = min(np.linspace(0.25 * d, 2 * d, 8), key=lambda x: abs(x - a))
@@ -146,6 +146,32 @@ def test_perimetros_en_borde_y_esquina():
     pz = lc._Punz(l, p, l.apoyos[0], 0.7)
     assert pz.pos == "esquina" and pz.beta == 1.5
     assert pz.per[-1][1] == pytest.approx(1.0 + math.pi / 2 * pz.per[-1][0], rel=0.01)
+
+
+def test_borde_segun_el_perimetro_mas_corto():
+    """EN 1992-1-1 §6.4.2(4): el perímetro abierto cuenta si es más corto. A 2d, si la distancia libre no llega a bx/2 + π·d."""
+    d = 0.7
+    limite = 0.25 + math.pi * d
+
+    def pz(libre, *otros):
+        l = losa(Lx=20, Ly=20, apoyos=[Apoyo(nombre="P", x=libre + 0.25, y=10, bx=0.5, by=0.5), *otros])
+        return lc._Punz(l, Placa(20, 20, 0.8, 3e7, 40, 40), l.apoyos[0], d)
+
+    assert limite > 2 * d
+    dentro, fuera = pz(limite - 0.05), pz(limite + 0.05)
+    assert (dentro.pos, dentro.beta) == ("borde", 1.4) and (fuera.pos, fuera.beta) == ("interior", 1.15)
+    u = lambda p: min(x[1] for x in p.per if x[0] == pytest.approx(2 * d))      # noqa: E731
+    assert u(dentro) == pytest.approx(0.5 + 2 * (0.5 + limite - 0.05) + 2 * math.pi * d, rel=1e-3)
+    assert u(fuera) == pytest.approx(2 + 4 * math.pi * d, rel=1e-3)
+    # Un perímetro que para llegar al borde encierra otro pilar no es punzonamiento del primero
+    assert pz(limite - 0.05, Apoyo(nombre="Q", x=0.25, y=10, bx=0.5, by=0.5)).pos == "interior"
+
+
+def test_borde_que_cumple_queda_incompleto():
+    r = comprobar_losa(losa(apoyos=[Apoyo(nombre="P", x=1.5, y=4, bx=0.5, by=0.5)],
+                            hipotesis=[Hipotesis(nombre="G", tipo="G", cargas=[CargaApoyo(apoyo="P", N=100)])]))
+    assert r["punzonamiento"].estado.value == "CUMPLE" and r["punzonamiento_borde"].estado.value == "NO COMPROBADO"
+    assert "P" in r["punzonamiento_borde"].detalle and r.estado != "CUMPLE"
 
 
 def test_wood_armer():
@@ -251,7 +277,7 @@ def test_buscar_canto():
     hs = [Hipotesis(nombre="G", tipo="G", cargas=[CargaApoyo(apoyo="P", N=5000)])]
     l = losa(h=0.5, hipotesis=hs)
     r = dimensionar_canto(l)
-    assert r.estado == "CUMPLE" and r.losa.h > 0.5
+    assert r.estado != "NO CUMPLE" and r["punzonamiento"].estado.value == "CUMPLE" and r.losa.h > 0.5
     assert comprobar_losa(l.model_copy(update={"h": round(r.losa.h - 0.05, 3)})).estado == "NO CUMPLE"
     with pytest.raises(ValueError, match="no se arregla con más canto"):
         dimensionar_canto(losa(asiento_limite=1.0))
@@ -269,7 +295,7 @@ def test_entradas_incoherentes():
 def test_ejemplo_memoria_y_json():
     from foundationcalc.losas import memoria_losa_pdf
     r = comprobar_losa(EJEMPLO)
-    assert r.estado == "CUMPLE"
+    assert {c.clave for c in r.comprobaciones if c.estado.value != "CUMPLE"} == {"punzonamiento_borde"}      # INCOMPLETO solo por eso
     pdf = memoria_losa_pdf([r, comprobar_losa(losa(ks=None, estratos=[ARCILLA.model_copy(update={"E": None})]))], "Prueba")
     assert pdf[:5] == b"%PDF-" and len(pdf) > 10000
     assert Losa.model_validate_json(EJEMPLO.model_dump_json()) == EJEMPLO
@@ -280,7 +306,7 @@ def test_pagina_web():
     at = AppTest.from_string("from foundationcalc.dashboard.losa_page import pagina\npagina()", default_timeout=120).run()
     assert not at.exception
     next(b for b in at.button if b.label == "Comprobar").click().run()
-    assert not at.exception and "CUMPLE" in at.success[0].value
+    assert not at.exception and "INCOMPLETO" in at.warning[0].value
 
 
 def test_el_solver_antiguo_no_llama_convergencia_a_un_ciclo():

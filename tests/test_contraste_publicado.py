@@ -6,6 +6,7 @@
 - Anejo de cimentación de estructuras de la A-54, paso superior 1.0: factores de talud.
 """
 
+import io
 import math
 
 import numpy as np
@@ -215,4 +216,10 @@ def test_talud_en_las_paginas_y_en_la_memoria(tmp_path):
     m = muros.Muro(H=4, e_coronacion=0.3, e_base=0.4, puntera=0.8, talon=2.4, canto=0.5, relleno=Estrato(espesor=10, gamma=18, phi=32),
                    estratos=[Estrato(espesor=20, gamma=19, phi=38)], talud_frontal=TaludFrontal(beta=20, altura=3, berma=1))
     pdfs = [zapatas.memoria_pdf(zapatas.comprobar(z)), muros.memoria_muro_pdf(muros.comprobar_muro(m))]
+    l = _losa().model_copy(update={"talud_frontal": TaludFrontal(beta=20)})
+    pdfs.append(losas.memoria_losa_pdf(losas.comprobar_losa(l)))
     assert all(b[:4] == b"%PDF" for b in pdfs)
+    pypdf = pytest.importorskip("pypdf")
+    for b in pdfs:
+        texto = " ".join(" ".join(p.extract_text() for p in pypdf.PdfReader(io.BytesIO(b)).pages).split())
+        assert "se han deducido de los valores impresos" in texto and "No se ha leído la fórmula original" in texto

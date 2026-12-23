@@ -21,6 +21,9 @@ from .modelo import Resultado, Zapata
 AZUL = colors.HexColor("#1f4e79")
 COLOR = {"CUMPLE": colors.HexColor("#1b7f3b"), "NO CUMPLE": colors.HexColor("#b3261e"),
          "NO COMPROBADO": colors.HexColor("#9a6700"), "INCOMPLETO": colors.HexColor("#9a6700")}
+ORIGEN_TALUD = ("Los factores de talud, gc = 1 - 0,4·ξ (rad) y gq = gγ = (1 - 0,5·tan ξ)^5, no están en el Anexo D de EN 1997-1: se han deducido "
+                "de los valores impresos en la guía de cimentaciones superficiales del Ministerio de Transportes y en el anejo de un "
+                "estribo de la autovía A-54, que reproducen. No se ha leído la fórmula original. Conviene confirmarlos.")
 # Las fuentes base de PDF no tienen griego: esos caracteres se escriben con Symbol.
 _SIMBOLOS = re.compile("[α-ωΑ-Ω≤≥√]+")
 
@@ -148,7 +151,7 @@ def _zapata(r: Resultado) -> list:
                 f"Tensión admisible del estudio: {'no se da' if z.q_adm is None else n(z.q_adm, 0) + ' kPa (bruta)'}. "
                 f"Resistencia característica q_Rk: {'no se da' if z.q_Rk is None else n(z.q_Rk, 0) + ' kPa'}."))
     s.append(_p("Terreno junto a la zapata: " + ("horizontal." if z.talud_frontal is None else
-                f"desciende con β = {n(z.talud_frontal.beta, 1)}°. La estabilidad global no se comprueba aquí.")))
+                f"desciende con β = {n(z.talud_frontal.beta, 1)}°. La estabilidad global no se comprueba aquí. " + ORIGEN_TALUD)))
     s.append(_p("Esfuerzos en la base del pilar", _H2))
     filas = [[a.nombre, a.tipo, "/".join(n(p, 1) for p in a.psis) if a.tipo == "Q" else "-", a.grupo or "-",
               n(a.N, 1), n(a.Mx, 1), n(a.My, 1), n(a.Vx, 1), n(a.Vy, 1)] for a in z.acciones] or [
