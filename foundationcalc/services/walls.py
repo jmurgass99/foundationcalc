@@ -89,6 +89,7 @@ def design_cantilever_wall_ec7(inp: CantileverWallInput) -> WallDesignResult:
         notes=[
             f"EN 1997-1 ({chk.design_approach}, anejo {chk.annex}, γR;v = {chk.gamma_Rv:.2f}): q_Ed = {chk.bearing_q_Ed:.1f} kPa, q_Rd = {chk.bearing_q_Rd:.1f} kPa",
             f"FS sliding = {sliding_fs:.2f}, FS overturning = {overturning_fs:.2f}, FS bearing = {bearing_fs:.2f}",
+            f"Estado: {chk.estado}",
             *chk.avisos,
         ],
     )

@@ -46,6 +46,22 @@ El resultado es CUMPLE, NO CUMPLE o INCOMPLETO. Es INCOMPLETO cuando falta un da
 asiento): esa comprobación no se da por buena. Supone pilar centrado y situación persistente; el resto de hipótesis va al
 final de cada memoria y en [docs/LIMITACIONES.md](docs/LIMITACIONES.md).
 
+## Muros en ménsula
+
+La misma página web comprueba muros en ménsula: vuelco, deslizamiento, hundimiento, estabilidad global, asiento y armado,
+con memoria en PDF. Desde Python:
+
+```python
+from foundationcalc.muros import Estrato, Muro, comprobar_muro, memoria_muro_pdf
+
+r = comprobar_muro(Muro(
+    H=5.0, e_coronacion=0.30, e_base=0.50, puntera=1.0, talon=3.0, canto=0.60, tierras_puntera=0.40, sobrecarga=10,
+    relleno=Estrato(espesor=6, gamma=19, phi=30),
+    estratos=[Estrato(nombre="Grava", espesor=15, gamma=20, phi=35, E=50)]))
+print(r.estado, [a.texto for a in r.armados])
+open("muro.pdf", "wb").write(memoria_muro_pdf(r))
+```
+
 ## Ejemplo
 
 Comprobación sísmica de una zapata de 4 × 4 × 0,8 m a 1,2 m de profundidad sobre arena (φ = 34°), con N = 990 kN, H = 100 kN y M = 200 kN·m:

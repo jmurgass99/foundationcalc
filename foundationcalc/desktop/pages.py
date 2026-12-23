@@ -496,6 +496,8 @@ class RetainingWallPage(BasePage):
             out.writeln(f"  {label:<13} util = {util*100:>5.1f}%",
                        tag="ok" if util <= 1.0 else "fail")
         out.writeln()
+        out.writeln(f"  {res.estado}: reinforcement, overall stability and settlement are not checked here",
+                   tag="fail")
         out.writeln(f"  Annex {res.annex}, gamma_R;v = {res.gamma_Rv:.2f}")
         for aviso in res.avisos:
             out.writeln(f"  {aviso}")

@@ -29,6 +29,11 @@ Optional extras: `numeric` (numpy, scipy, pandas) and `plot` (matplotlib, plotly
 combine the actions, check ground and concrete to EN 1997-1 (DA-2, Spanish National Annex) and EN 1992-1-1, choose size and
 reinforcement, and write a PDF report. Interface and report are in Spanish.
 
+## Cantilever retaining walls
+
+`foundationcalc.muros` and the same web page check cantilever walls: overturning, sliding, bearing, overall stability,
+settlement and reinforcement, with a PDF report. A missing input gives INCOMPLETO, never a pass.
+
 ## Example
 
 Seismic check of a 4 × 4 × 0.8 m footing at 1.2 m depth on sand (φ = 34°), with N = 990 kN, H = 100 kN and M = 200 kN·m:

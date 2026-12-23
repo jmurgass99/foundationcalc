@@ -102,18 +102,22 @@ def _datos(base: Zapata, v: int) -> dict:
     return d
 
 
+def tabla_comprobaciones(comprobaciones) -> None:
+    icono = {"CUMPLE": "✅", "NO CUMPLE": "❌", "NO COMPROBADO": "⚠️"}
+    st.dataframe(pd.DataFrame([{
+        "": icono[c.estado.value], "Comprobación": c.nombre, "Aprov.": c.aprovechamiento, "Ed": c.Ed, "Rd": c.Rd,
+        "Unidad": c.unidad, "Combinación": c.combinacion, "Detalle": c.detalle, "Norma": c.norma} for c in comprobaciones]),
+        hide_index=True, width="stretch", height=38 * (len(comprobaciones) + 1), column_config={
+            "Aprov.": st.column_config.ProgressColumn(format="%.2f", min_value=0, max_value=1),
+            "Ed": st.column_config.NumberColumn(format="%.2f"), "Rd": st.column_config.NumberColumn(format="%.2f")})
+
+
 def _mostrar(r: Resultado) -> None:
     z = r.zapata
     {"CUMPLE": st.success, "NO CUMPLE": st.error, "INCOMPLETO": st.warning}[r.estado](
         f"**{r.estado}** · {z.Lx:g} × {z.Ly:g} × {z.h:g} m · "
         + " · ".join(f"{a.direccion} {a.cara}: {a.texto}" for a in r.armados))
-    icono = {"CUMPLE": "✅", "NO CUMPLE": "❌", "NO COMPROBADO": "⚠️"}
-    st.dataframe(pd.DataFrame([{
-        "": icono[c.estado.value], "Comprobación": c.nombre, "Aprov.": c.aprovechamiento, "Ed": c.Ed, "Rd": c.Rd,
-        "Unidad": c.unidad, "Combinación": c.combinacion, "Detalle": c.detalle, "Norma": c.norma} for c in r.comprobaciones]),
-        hide_index=True, width="stretch", height=38 * (len(r.comprobaciones) + 1), column_config={
-            "Aprov.": st.column_config.ProgressColumn(format="%.2f", min_value=0, max_value=1),
-            "Ed": st.column_config.NumberColumn(format="%.2f"), "Rd": st.column_config.NumberColumn(format="%.2f")})
+    tabla_comprobaciones(r.comprobaciones)
     for a in r.avisos:
         st.warning(a)
 

@@ -145,6 +145,10 @@ class RetainingWallLoading(BaseModel):
         description="Water level in the backfill above the base underside, m (0 = drained)")
     water_height_front: float = Field(0.0, ge=0,
         description="Water level in front of the wall above the base underside, m")
+    water_depth_below_base: Optional[float] = Field(None, ge=0,
+        description="Depth of the water table under the base, m, when water_height = 0")
+    front_unit_weight: Optional[float] = Field(None, gt=0,
+        description="Unit weight of the soil beside the base; None = foundation_soil")
     backfill_slope_deg: float = Field(0.0, ge=-30, le=30,
         description="Backfill slope angle α (deg). Used as δ on the virtual "
                     "back in Rankine analysis.")
@@ -234,7 +238,14 @@ class RetainingWallCheck:
     avisos: List[str] = field(default_factory=list)
 
     @property
+    def estado(self) -> str:
+        """Never «CUMPLE»: reinforcement, overall stability and settlement are not
+        checked here. `foundationcalc.muros.comprobar_muro` does the full check."""
+        return "INCOMPLETO" if self.all_ok else "NO CUMPLE"
+
+    @property
     def all_ok(self) -> bool:
+        """Only bearing, sliding and overturning; see `estado`."""
         return (
             self.bearing_utilization <= 1.0
             and self.sliding_utilization <= 1.0
@@ -417,11 +428,15 @@ class CantileverWallDesigner:
         return U, (B ** 2 * (u0 + 2.0 * u1) / 6.0 / U if U > 0 else 0.0)
 
     def _foundation_gamma(self) -> float:
-        """Unit weight in the N_γ term: submerged as soon as there is any water level."""
-        soil = self.load.foundation_soil
-        if self.load.water_height <= 0:
+        """Unit weight in the N_γ term: submerged with water at or above the base,
+        interpolated over a depth B when the water table is below it."""
+        soil, zw = self.load.foundation_soil, self.load.water_depth_below_base
+        sub = (soil.saturated_unit_weight or soil.unit_weight) - self.load.gamma_w
+        if self.load.water_height > 0:
+            return sub
+        if zw is None or zw >= self.geo.B:
             return soil.unit_weight
-        return (soil.saturated_unit_weight or soil.unit_weight) - self.load.gamma_w
+        return sub + (soil.unit_weight - sub) * zw / self.geo.B
 
     def _passive_thrust_front(self) -> Tuple[float, float]:
         """Passive resistance in front of the base (optional).
@@ -445,18 +460,18 @@ class CantileverWallDesigner:
         weight_factor: Optional[float] = None,
         uplift_factor: Optional[float] = None,
         surcharge_on_heel: bool = False,
-        characteristic: bool = False,
+        factors: Optional[Tuple[float, float]] = None,
     ) -> WallActionResult:
         """Design actions at the base for one load case.
 
         Default case: minimum vertical load (weights × γ_G,fav, uplift ×
-        γ_G,unfav, surcharge only behind the heel). ``characteristic`` sets
-        every action factor to 1.
+        γ_G,unfav, surcharge only behind the heel). ``factors`` = (γ_G, γ_Q)
+        replaces the ULS factors, weights included, with φ'_k.
         """
         act = self._pf(LimitState.GEO).actions
         soil = self._pf(LimitState.GEO).soil
-        gG, gQ = (1.0, 1.0) if characteristic else (act.gamma_G_unfav, act.gamma_Q_unfav)
-        wf = 1.0 if characteristic else act.gamma_G_fav if weight_factor is None else weight_factor
+        gG, gQ = factors or (act.gamma_G_unfav, act.gamma_Q_unfav)
+        wf = gG if factors else act.gamma_G_fav if weight_factor is None else weight_factor
         uf = gG if uplift_factor is None else uplift_factor
 
         V = M_stb = M_dst = H = 0.0
@@ -481,7 +496,7 @@ class CantileverWallDesigner:
             else:
                 add(name, wf * W, 0.0, lever)
 
-        tp = self._active_thrust_parts(soil.gamma_phi, soil.gamma_c)
+        tp = self._active_thrust_parts() if factors else self._active_thrust_parts(soil.gamma_phi, soil.gamma_c)
         add("active_Pv", gG * tp["P_v_earth"] + gQ * tp["P_v_surch"], 0.0, self.geo.x_back_of_heel)
         P_h = gG * tp["P_h_earth"] + gQ * tp["P_h_surch"]
         M_h = gG * tp["P_h_earth"] * tp["z_earth"] + gQ * tp["P_h_surch"] * tp["z_surch"]
@@ -506,14 +521,16 @@ class CantileverWallDesigner:
         return list(product(factors, uplift, q))
 
     # ------------------------------------------------ structural critical sections
-    def _stem_forces(self) -> Tuple[float, float]:
+    def _stem_forces(self, factors: Optional[Tuple[float, float]] = None) -> Tuple[float, float]:
         """(M, V) at the stem base: earth, surcharge and water on the stem height H.
 
-        The favourable effect of cohesion is left out.
+        ``factors`` = (γ_G, γ_Q) replaces the ULS factors, with φ'_k (used for
+        serviceability). The favourable effect of cohesion is left out.
         """
         pf = self._pf(LimitState.STR)
-        gG, gQ = pf.actions.gamma_G_unfav, pf.actions.gamma_Q_unfav
-        phi, alpha, H = self._phi_d(pf.soil.gamma_phi), self.load.backfill_slope_deg, self.geo.H
+        gG, gQ = factors or (pf.actions.gamma_G_unfav, pf.actions.gamma_Q_unfav)
+        phi = self._phi_d(1.0 if factors else pf.soil.gamma_phi)
+        alpha, H = self.load.backfill_slope_deg, self.geo.H
         if self.load.use_coulomb:
             K = Ka_coulomb(phi, phi * self.load.delta_over_phi, 90.0, alpha)
         else:
@@ -524,53 +541,62 @@ class CantileverWallDesigner:
         return (gG * (M + gw * hw ** 3 / 6.0) + gQ * q * H ** 2 / 2.0,
                 gG * (P + gw * hw ** 2 / 2.0) + gQ * q * H)
 
-    def _slab_forces(self, actions: WallActionResult, wf: float, uf: float, q_heel: bool) -> dict:
-        """(M, V) in heel and toe, with the loads and the reaction of the same case.
+    def _contact_pressure(self, a: WallActionResult, x: float) -> float:
+        """Effective ground pressure under the base at x from the toe, no tension, kPa.
 
-        x is measured from the toe and e_x > 0 lies towards the toe. The ground
-        reaction is linear inside the core and triangular over a' = 3·(B/2 − |e|)
-        outside it; the water pressure under the base is added to it.
+        Linear inside the core; triangular over a' = 3·(B/2 − |e|) outside it.
         """
-        g, pf = self.geo, self._pf(LimitState.GEO)
-        gG, gQ = pf.actions.gamma_G_unfav, pf.actions.gamma_Q_unfav
-        V, B, e = actions.V_d, g.B, actions.e_x
+        V, B, e = a.V_d, self.geo.B, a.e_x
+        if abs(e) <= B / 6.0 + 1e-12:
+            return V / B * (1.0 + 12.0 * e * (B / 2.0 - x) / B ** 2)
+        a_prime = max(3.0 * (B / 2.0 - abs(e)), 1e-6)
+        dist = x if e > 0 else (B - x)
+        return max(2.0 * V / a_prime * (1.0 - dist / a_prime), 0.0)
 
-        def up(x: float) -> float:
-            if abs(e) <= B / 6.0 + 1e-12:
-                r = V / B * (1.0 + 12.0 * e * (B / 2.0 - x) / B ** 2)
-            else:
-                a_prime = max(3.0 * (B / 2.0 - abs(e)), 1e-6)
-                dist = x if e > 0 else (B - x)
-                r = max(2.0 * V / a_prime * (1.0 - dist / a_prime), 0.0)
-            return r + uf * self._uplift_pressure(x)
+    def _slab_section(self, a: WallActionResult, wf: float, uf: float, q_heel: bool, side: str,
+                      offset: float = 0.0, gQ: Optional[float] = None) -> Tuple[float, float]:
+        """Signed (M, V) at ``offset`` from the stem face, loads and reaction of the same case.
 
+        ``side="heel"``: positive with tension on top. ``side="toe"``: positive
+        with tension at the bottom.
+        """
+        g = self.geo
+        if gQ is None:
+            gQ = self._pf(LimitState.GEO).actions.gamma_Q_unfav
+        heel = side == "heel"
+        length = (g.heel if heel else g.toe) - offset
+        if length <= 0:
+            return 0.0, 0.0
         w_slab = self.concrete.unit_weight * g.base_thickness
-        w_fill = self._backfill_vertical_stress()
-        slope = self.load.backfill.unit_weight * math.tan(math.radians(self.load.backfill_slope_deg))
-        w_q = gQ * self.load.surcharge_q if q_heel else 0.0
-        w_toe = wf * (w_slab + self.load.backfill.unit_weight * g.embedment_front)
+        if heel:
+            w0 = wf * (w_slab + self._backfill_vertical_stress()) + (gQ * self.load.surcharge_q if q_heel else 0.0)
+            slope = wf * self.load.backfill.unit_weight * math.tan(math.radians(self.load.backfill_slope_deg))
+            # Vertical part of the thrust on the virtual back: hangs from the heel end
+            V = next(c[1] for c in a.qty_components if c[0] == "active_Pv")
+            M = V * length
+        else:
+            w0, slope = wf * (w_slab + self.load.backfill.unit_weight * g.embedment_front), 0.0
+            V = M = 0.0
         n = 400
-        x_heel = g.toe + g.stem_bottom
-        # Vertical part of the thrust on the virtual back: hangs from the heel end
-        P_v = 0.0
-        if g.heel > 0:
-            P_v = next(c[1] for c in actions.qty_components if c[0] == "active_Pv")
-        M_heel, V_heel, M_toe, V_toe = P_v * g.heel, P_v, 0.0, 0.0
+        ds = length / n
         for i in range(n):
-            s = (i + 0.5) * g.heel / n
-            f = (wf * (w_slab + w_fill + slope * s) + w_q - up(x_heel + s)) * g.heel / n
-            V_heel += f
-            M_heel += f * s
-            x = (i + 0.5) * g.toe / n
-            f = (up(x) - w_toe) * g.toe / n
-            V_toe += f
-            M_toe += f * (g.toe - x)
-        return {"M_heel": abs(M_heel), "V_heel": abs(V_heel), "M_toe": abs(M_toe), "V_toe": abs(V_toe)}
+            s = offset + (i + 0.5) * ds                      # from the stem face outwards
+            x = g.toe + g.stem_bottom + s if heel else g.toe - s
+            f = (w0 + slope * s - self._contact_pressure(a, x) - uf * self._uplift_pressure(x)) * ds
+            V += f
+            M += f * (s - offset)
+        return (M, V) if heel else (-M, -V)
+
+    def _slab_forces(self, actions: WallActionResult, wf: float, uf: float, q_heel: bool) -> dict:
+        """|M|, |V| of heel and toe at the stem faces for one case."""
+        Mh, Vh = self._slab_section(actions, wf, uf, q_heel, "heel")
+        Mt, Vt = self._slab_section(actions, wf, uf, q_heel, "toe")
+        return {"M_heel": abs(Mh), "V_heel": abs(Vh), "M_toe": abs(Mt), "V_toe": abs(Vt)}
 
     # --------------------------------------------------------------- checks
     def _bearing_star(self, uplift: float, q_heel: bool) -> Tuple[Tuple[float, float, float], WallActionResult]:
         """DA-2*: B' and load inclination from characteristic actions, factors on the effects."""
-        k = self._factored_actions(uplift_factor=uplift, surcharge_on_heel=q_heel, characteristic=True)
+        k = self._factored_actions(uplift_factor=uplift, surcharge_on_heel=q_heel, factors=(1.0, 1.0))
         act = self._pf(LimitState.GEO).actions
         d = self._factored_actions(act.gamma_G_unfav, uplift, q_heel)
         _, q_Rd, _ = self._bearing(k)
@@ -592,7 +618,7 @@ class CantileverWallDesigner:
         strip = RectangularFoundation(length=L * 1000.0, width=g.B * 1000.0,
                                       thickness=g.base_thickness * 1000.0,
                                       embedment_depth=(g.embedment_front + g.base_thickness) * 1000.0)
-        overburden = soil.unit_weight * (g.embedment_front + g.base_thickness)
+        overburden = (self.load.front_unit_weight or soil.unit_weight) * (g.embedment_front + g.base_thickness)
         kw = dict(foundation=strip, e_x=0.0, e_y=abs(a.e_x), H_load=a.H_d * L,
                   gamma_Rv=pf.resistance.gamma_Rv)
         if self.load.drained_design:

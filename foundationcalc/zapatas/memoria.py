@@ -52,6 +52,19 @@ def _tabla(cab, filas, anchos, extra=()):
     return t
 
 
+def _tabla_comprobaciones(comprobaciones) -> Table:
+    filas = []
+    for c in comprobaciones:
+        dec = 3 if c.unidad == "m" else 1
+        ed_rd = "-" if c.Ed is None else f"{n(c.Ed, dec)}" + (f" / {n(c.Rd, dec)}" if c.Rd is not None else "") + f" {c.unidad}"
+        u = "-" if c.aprovechamiento is None else (">10" if c.aprovechamiento > 10 else n(c.aprovechamiento))
+        color = COLOR[c.estado.value].hexval()[2:]
+        filas.append([Paragraph(f"<b>{_x(c.nombre)}</b><br/>{_x(c.norma)}", _C), ed_rd, u,
+                      Paragraph(f'<font color="#{color}"><b>{c.estado.value}</b></font>', _C),
+                      ". ".join(t for t in (c.combinacion, c.detalle) if t)])
+    return _tabla(["Comprobación", "Ed / Rd", "Aprov.", "Estado", "Combinación y detalle"], filas, [46, 32, 13, 28, 55])
+
+
 def _croquis(r: Resultado) -> Drawing:
     z = r.zapata
     d = Drawing(170 * mm, 62 * mm)
@@ -133,16 +146,7 @@ def _zapata(r: Resultado) -> list:
     s.append(_tabla(["Nombre", "Tipo", "ψ0/ψ1/ψ2", "Grupo", "N (kN)", "Mx (kN·m)", "My (kN·m)", "Vx (kN)", "Vy (kN)"],
                     filas, [34, 16, 22, 18, 18, 18, 18, 15, 15]))
     s.append(_p(f"Comprobaciones ({r.n_combinaciones} combinaciones)", _H2))
-    filas = []
-    for c in r.comprobaciones:
-        dec = 3 if c.unidad == "m" else 1
-        ed_rd = "-" if c.Ed is None else f"{n(c.Ed, dec)}" + (f" / {n(c.Rd, dec)}" if c.Rd is not None else "") + f" {c.unidad}"
-        u = "-" if c.aprovechamiento is None else (">10" if c.aprovechamiento > 10 else n(c.aprovechamiento))
-        color = COLOR[c.estado.value].hexval()[2:]
-        filas.append([Paragraph(f"<b>{_x(c.nombre)}</b><br/>{_x(c.norma)}", _C), ed_rd, u,
-                      Paragraph(f'<font color="#{color}"><b>{c.estado.value}</b></font>', _C),
-                      ". ".join(t for t in (c.combinacion, c.detalle) if t)])
-    s.append(_tabla(["Comprobación", "Ed / Rd", "Aprov.", "Estado", "Combinación y detalle"], filas, [46, 34, 13, 23, 58]))
+    s.append(_tabla_comprobaciones(r.comprobaciones))
     s.append(KeepTogether([_p("Armado", _H2), _tabla(
         ["Barras según", "Cara", "Armado", "As (cm²)", "As necesaria (cm²)", "Canto útil (m)"],
         [[a.direccion, a.cara, a.texto, n(a.As / 100), n(a.As_nec / 100), n(a.d, 3)] for a in r.armados],
@@ -174,6 +178,10 @@ def memoria_pdf(resultados: Union[Resultado, Iterable[Resultado]], proyecto: str
             s.append(PageBreak())
         s += _zapata(r)
     s.append(KeepTogether([_p("Hipótesis y límites", _H2), *[_p("• " + t) for t in HIPOTESIS]]))
+    return _montar(s, proyecto, autor)
+
+
+def _montar(s: list, proyecto: str, autor: str) -> bytes:
     pie = " | ".join(t for t in (proyecto, autor, date.today().strftime("%d/%m/%Y")) if t)
 
     def marco(c, doc):

@@ -1,0 +1,112 @@
+"""Memoria de cálculo en PDF del muro en ménsula."""
+
+from __future__ import annotations
+
+import math
+from typing import Iterable, Union
+
+from reportlab.graphics.shapes import Drawing, Line, Polygon, PolyLine, String
+from reportlab.lib import colors
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.units import mm
+from reportlab.platypus import KeepTogether, PageBreak, Spacer
+
+from ..zapatas.memoria import _H1, _H2, COLOR, _montar, _p, _tabla, _tabla_comprobaciones, n
+from .modelo import ResultadoMuro
+from .terreno import Seccion
+
+
+def _croquis(r: ResultadoMuro) -> Drawing:
+    m, c, s = r.muro, r.circulo, Seccion(r.muro)
+    alto = m.canto + m.H
+    x0 = min(-0.4 * alto, (c.x_salida - 0.5) if c else 0)
+    x1 = max(m.B + 0.6 * alto, (c.x_entrada + 0.5) if c else 0)
+    y0 = min(-0.3 * alto, (c.yc - c.R - 0.3) if c else 0)
+    y1 = float(s.superficie(x1)) + 0.4
+    e = min(170 * mm / (x1 - x0), 80 * mm / (y1 - y0))
+    d = Drawing(170 * mm, (y1 - y0) * e)
+
+    def pt(x, y):
+        return (x - x0) * e, (y - y0) * e
+
+    xt = m.puntera + m.e_base
+    contorno = [(0, 0), (m.B, 0), (m.B, m.canto), (xt, m.canto), (xt, alto), (xt - m.e_coronacion, alto),
+                (m.puntera, m.canto), (0, m.canto)]
+    d.add(Polygon([v for p in contorno for v in pt(*p)], fillColor=colors.lightgrey, strokeColor=colors.black, strokeWidth=0.8))
+    tierra = dict(strokeColor=colors.brown, strokeWidth=0.8)
+    d.add(Line(*pt(x0, m.D), *pt(m.puntera, m.D), **tierra))
+    xs = [xt] + ([xt + m.talud_longitud] if m.talud_longitud and xt + m.talud_longitud < x1 else []) + [x1]
+    d.add(PolyLine([v for x in xs for v in pt(x, float(s.superficie(x)))], **tierra))
+    if m.agua_trasdos > 0:
+        azul = dict(strokeColor=colors.blue, strokeWidth=0.6, strokeDashArray=[3, 2])
+        d.add(Line(*pt(m.B, m.agua_trasdos), *pt(x1, m.agua_trasdos), **azul))
+        d.add(Line(*pt(x0, m.agua_delante), *pt(0, m.agua_delante), **azul))
+    if c:
+        arco = []
+        for i in range(61):
+            x = c.x_salida + (c.x_entrada - c.x_salida) * i / 60
+            arco += pt(x, c.yc - math.sqrt(max(c.R ** 2 - (x - c.xc) ** 2, 0)))
+        d.add(PolyLine(arco, strokeColor=colors.red, strokeWidth=0.8, strokeDashArray=[4, 2]))
+        d.add(String(*pt(x0, y0 + 0.1), f"Círculo pésimo: F = {n(c.F)} con resistencias de cálculo",
+                     fontName="Helvetica", fontSize=7, fillColor=colors.red))
+    return d
+
+
+HIPOTESIS = (
+    "Empuje activo de Rankine en el plano vertical por el final del talón; en el alzado, Rankine sobre su altura. "
+    "Exige que el muro pueda moverse: no vale para muros arriostrados o de sótano.",
+    "Sobrecarga uniforme, actuando solo detrás del talón o también encima; se toma el caso peor de cada comprobación.",
+    "Hundimiento por EN 1997-1 Anexo D, sin factores de profundidad, con cada estrato de la zona de influencia por separado.",
+    "Estabilidad global con círculos (Bishop simplificado) que pasan bajo toda la zapata. No se buscan superficies planas "
+    "ni quebradas por capas débiles.",
+    "Asiento elástico con las tensiones de Boussinesq, incluido el relleno nuevo hasta cuatro alturas detrás; sin consolidación.",
+    "El armado del alzado es constante en altura. No se comprueban sismo, empuje de compactación, rasante en la junta "
+    "alzado-zapata, retracción y temperatura más allá de la cuantía mínima, ni sifonamiento.",
+)
+
+
+def _muro(r: ResultadoMuro) -> list:
+    m, g = r.muro, r.muro.coeficientes
+    est = ParagraphStyle("e", parent=_H2, textColor=COLOR[r.estado], fontSize=12)
+    s: list = [_p(f"Muro {m.nombre}", _H1), _p(f"Resultado: {r.estado}", est), _croquis(r), Spacer(1, 4)]
+    agua = (f"trasdós {n(m.agua_trasdos)} m y delante {n(m.agua_delante)} m sobre el plano de apoyo" if m.agua_trasdos > 0
+            else "trasdós drenado; " + ("sin freático" if m.freatico_bajo_base is None
+                                        else f"freático {n(m.freatico_bajo_base)} m bajo la base"))
+    s += [_p(t) for t in (
+        f"Alzado H = {n(m.H)} m, espesor {n(m.e_coronacion)}/{n(m.e_base)} m. Zapata B = {n(m.B)} m "
+        f"(puntera {n(m.puntera)}, talón {n(m.talon)}), canto {n(m.canto)} m, tierras sobre la puntera {n(m.tierras_puntera)} m.",
+        f"Talud {n(m.talud, 1)}°" + (f" en {n(m.talud_longitud)} m" if m.talud_longitud else "")
+        + f". Sobrecarga {n(m.sobrecarga, 1)} kPa. Agua: {agua}.",
+        f"Hormigón fck = {n(m.fck, 0)} MPa, acero fyk = {n(m.fyk, 0)} MPa. Recubrimiento {n(m.recubrimiento, 0)} mm en alzado "
+        f"y {n(m.recubrimiento_zapata, 0)} mm en zapata.",
+        f"{m.enfoque}: γG = {n(g.gamma_G)}/{n(g.gamma_G_fav)}; γQ = {n(g.gamma_Q)}; γR;v = {n(g.gamma_Rv)}; γR;h = {n(g.gamma_Rh)}; "
+        f"γR;e = {n(g.gamma_Re)}; γc = {n(g.gamma_c)}; γs = {n(g.gamma_s)}. EQU: {n(g.equ_G_dst)}/{n(g.equ_G_stb)}/{n(g.equ_Q_dst)}. "
+        f"Estabilidad global (DA-3): γM = {n(g.gamma_M_global)}; γQ = {n(g.gamma_Q_global)}.")]
+    s.append(_p("Terreno", _H2))
+    s.append(_tabla(["Estrato", "Espesor (m)", "γ (kN/m³)", "γsat", "φ' (°)", "c' (kPa)", "cu (kPa)", "E (MPa)"],
+                    [[nombre, esp, n(e.gamma, 1), n(e.gamma_sat, 1), n(e.phi, 1), n(e.c, 1), n(e.cu, 1), n(e.E, 1)]
+                     for nombre, esp, e in [(f"Relleno: {m.relleno.nombre}", "-", m.relleno)]
+                     + [(e.nombre, n(e.espesor), e) for e in m.estratos]], [38, 20, 20, 18, 18, 20, 20, 20]))
+    s += [_p("Comprobaciones, por metro de muro", _H2), _tabla_comprobaciones(r.comprobaciones)]
+    s.append(KeepTogether([_p("Armado", _H2), _tabla(
+        ["Posición", "Armado", "As (cm²/m)", "As necesaria (cm²/m)", "Notas"],
+        [[a.posicion, a.texto, n(a.As / 100), n(a.As_nec / 100), a.nota] for a in r.armados], [50, 30, 22, 30, 42])]
+        if r.armados else [_p("Sin armado: la resultante sale de la base.")]))
+    if r.avisos:
+        s.append(_p("Avisos", _H2))
+        s += [_p("• " + a) for a in r.avisos]
+    return s
+
+
+def memoria_muro_pdf(resultados: Union[ResultadoMuro, Iterable[ResultadoMuro]], proyecto: str = "", autor: str = "") -> bytes:
+    """Devuelve el PDF. Acepta un muro o una lista."""
+    rs = [resultados] if isinstance(resultados, ResultadoMuro) else list(resultados)
+    if not rs:
+        raise ValueError("no hay muros que incluir en la memoria")
+    s: list = []
+    for i, r in enumerate(rs):
+        if i:
+            s.append(PageBreak())
+        s += _muro(r)
+    s.append(KeepTogether([_p("Hipótesis y límites", _H2), *[_p("• " + t) for t in HIPOTESIS]]))
+    return _montar(s, proyecto, autor)

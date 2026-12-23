@@ -186,12 +186,13 @@ class PdfReportBuilder:
                          ha="center", va="center", fontsize=9, color="#222222")
 
     def add_verdict(self, fig: Figure, x: float, y: float, label: str, ok: bool,
-                    width: float = 0.22, height: float = 0.05) -> None:
-        color = "#1b8a3a" if ok else "#b00020"
+                    width: float = 0.22, height: float = 0.05, incomplete: bool = False) -> None:
+        """``incomplete``: what was checked passes, but the design is not fully checked."""
+        color = "#b00020" if not ok else "#9a6700" if incomplete else "#1b8a3a"
         fig.patches.append(plt.Rectangle((x, y - height / 2), width, height,
                                          transform=fig.transFigure,
                                          facecolor=color, edgecolor="none", alpha=0.85))
-        fig.text(x + width / 2, y, ("OK   " if ok else "FAIL ") + label,
+        fig.text(x + width / 2, y, ("FAIL " if not ok else "" if incomplete else "OK   ") + label,
                  ha="center", va="center", fontsize=11, color="white", weight="bold")
 
     def add_figure(
@@ -287,7 +288,8 @@ def report_retaining_wall(
     ]
     builder.add_table(fig, headers, rows, x=0.07, y=0.78, width=0.86)
 
-    builder.add_verdict(fig, x=0.39, y=0.55, label="Overall ULS", ok=result.all_ok)
+    builder.add_verdict(fig, x=0.39, y=0.55, label="ULS (incomplete)" if result.all_ok else "Overall ULS",
+                        ok=result.all_ok, incomplete=True)
 
     # Geometry sketch
     def _sketch(ax):

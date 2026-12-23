@@ -8,6 +8,12 @@
   combinaciones EN 1990, vuelco, excentricidad, hundimiento, deslizamiento, asiento, flexión, cuantía mínima, cortante,
   punzonamiento, anclaje y fisuración; dimensionado, lotes desde CSV, memoria PDF, página web y orden `foundationcalc-zapatas`.
 
+- **Muro en ménsula completo (`foundationcalc.muros`)**: añade a las comprobaciones de terreno la estabilidad global (Bishop,
+  DA-3 con γM = 1,80 o 1,50), asiento y giro, y el armado con flexión, cortante, fisuración y anclaje. Memoria PDF y
+  página web, que sustituye a la anterior. Si falta un dato, el resultado es INCOMPLETO.
+- `analysis.global_stability`: Bishop simplificado con búsqueda del círculo pésimo.
+- `CantileverWallDesigner.check().estado`: NO CUMPLE o INCOMPLETO, nunca CUMPLE; también en el PDF y el escritorio.
+
 ### Corregido
 
 - **Muro en ménsula (`CantileverWallDesigner`)**, errores del lado inseguro:

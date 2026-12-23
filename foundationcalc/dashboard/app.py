@@ -35,7 +35,7 @@ except ImportError as e:  # pragma: no cover
     ) from e
 
 from foundationcalc._brand import NAME as _BRAND_NAME, TAGLINE as _BRAND_TAGLINE
-from foundationcalc.codes.eurocode7 import DesignApproach, NationalAnnex
+from foundationcalc.codes.eurocode7 import DesignApproach
 from foundationcalc.codes.eurocode8 import (
     GroundType,
     ImportanceClass,
@@ -49,98 +49,9 @@ from foundationcalc.codes.eurocode8 import (
 # Page registry
 # ---------------------------------------------------------------------------
 
-def _page_retaining_wall():
-    from foundationcalc.core.material import Concrete
-    from foundationcalc.core.soil import SoilLayer, SoilType
-    from foundationcalc.design.retaining_wall import (
-        CantileverWallDesigner,
-        CantileverWallGeometry,
-        RetainingWallLoading,
-    )
-    from foundationcalc.utils.pdf_report import (
-        ReportMeta, report_retaining_wall,
-    )
-
-    st.header("Cantilever retaining wall")
-    col1, col2 = st.columns(2)
-    with col1:
-        st.subheader("Geometry")
-        H = st.number_input("Stem height H (m)", value=5.0, step=0.5)
-        stem_top = st.number_input("Stem top thickness (m)", value=0.30, step=0.05)
-        stem_bot = st.number_input("Stem bottom thickness (m)", value=0.45, step=0.05)
-        toe = st.number_input("Toe length (m)", value=1.0, step=0.1)
-        heel = st.number_input("Heel length (m)", value=2.5, step=0.1)
-        base_t = st.number_input("Base thickness (m)", value=0.55, step=0.05)
-    with col2:
-        st.subheader("Soils and loads")
-        phi_fill = st.slider("Backfill phi (deg)", 20, 45, 33)
-        gamma_fill = st.number_input("Backfill gamma (kN/m3)", value=19.0)
-        phi_found = st.slider("Foundation phi (deg)", 20, 45, 36)
-        gamma_found = st.number_input("Foundation gamma (kN/m3)", value=20.0)
-        surcharge = st.number_input("Surcharge q (kN/m2)", value=10.0)
-        water_h = st.number_input("Water height (m)", value=0.0, step=0.5)
-        da_label = st.selectbox("Design Approach", ["DA1-C1", "DA1-C2", "DA2", "DA2*", "DA3"], index=2)
-        da_map = {"DA1-C1": DesignApproach.DA1_C1, "DA1-C2": DesignApproach.DA1_C2,
-                  "DA2*": DesignApproach.DA2_STAR,
-                  "DA2": DesignApproach.DA2, "DA3": DesignApproach.DA3}
-        annex = NationalAnnex(st.selectbox("National annex", ["SPAIN", "EU"]))
-        structure = st.selectbox("Structure type (Spanish bearing factor)", ["building", "other"])
-        gamma_sat = st.number_input("Backfill saturated gamma (kN/m3)", value=21.0)
-        water_f = st.number_input("Water height in front (m)", value=0.0, step=0.5)
-
-    if st.button("Run check", key="rw_run"):
-        geo = CantileverWallGeometry(
-            H=H, stem_top=stem_top, stem_bottom=stem_bot,
-            toe=toe, heel=heel, base_thickness=base_t,
-            embedment_front=0.8,
-        )
-        backfill = SoilLayer(name="fill", thickness=10,
-                            soil_type=SoilType.COHESIONLESS,
-                            friction_angle=phi_fill, unit_weight=gamma_fill,
-                            saturated_unit_weight=gamma_sat)
-        foundation = SoilLayer(name="found", thickness=10,
-                              soil_type=SoilType.COHESIONLESS,
-                              friction_angle=phi_found, unit_weight=gamma_found)
-        load = RetainingWallLoading(
-            backfill=backfill, foundation_soil=foundation,
-            surcharge_q=surcharge, water_height=water_h,
-            water_height_front=min(water_f, water_h),
-            use_coulomb=True, delta_over_phi=2 / 3,
-        )
-        des = CantileverWallDesigner(
-            geo, load, Concrete(fck=30), design_approach=da_map[da_label],
-            annex=annex, structure_type=structure,
-        )
-        res = des.check()
-        for aviso in res.avisos:
-            st.warning(aviso)
-
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Bearing utilization", f"{res.bearing_utilization * 100:.1f} %",
-                 delta="OK" if res.bearing_utilization <= 1.0 else "FAIL")
-        c2.metric("Sliding utilization", f"{res.sliding_utilization * 100:.1f} %",
-                 delta="OK" if res.sliding_utilization <= 1.0 else "FAIL")
-        c3.metric("Overturning utilization", f"{res.overturning_utilization * 100:.1f} %",
-                 delta="OK" if res.overturning_utilization <= 1.0 else "FAIL")
-
-        st.subheader("Structural critical sections (kN.m/m and kN/m per m run)")
-        st.dataframe({
-            "Section": ["Stem base", "Heel", "Toe"],
-            "M [kN.m/m]": [res.M_stem_base, res.M_heel, res.M_toe],
-            "V [kN/m]": [res.V_stem_base, res.V_heel, res.V_toe],
-        })
-
-        # PDF report
-        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
-            path = report_retaining_wall(
-                des, res, tmp.name,
-                meta=ReportMeta(project="Retaining wall design",
-                                engineer="Dashboard", client="Demo"),
-            )
-        with open(path, "rb") as fh:
-            st.download_button("Download PDF report", fh.read(),
-                              file_name="retaining_wall_report.pdf",
-                              mime="application/pdf")
+def _page_muro():
+    from foundationcalc.dashboard.muro_page import pagina
+    pagina()
 
 
 def _page_basement_wall():
@@ -394,7 +305,7 @@ def _page_zapata():
 
 PAGES = {
     "Zapata aislada (EC7/EC2)": _page_zapata,
-    "Retaining wall": _page_retaining_wall,
+    "Muro en ménsula (EC7/EC2)": _page_muro,
     "Basement wall": _page_basement_wall,
     "CPT-to-design": _page_cpt_pipeline,
     "Reverse design": _page_reverse_design,
