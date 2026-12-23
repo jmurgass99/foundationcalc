@@ -8,6 +8,7 @@ Hormigón: EN 1992-1-1 §6.1, §6.2.2, §6.4, §7.3.3, §8.4 y §9.8.2.
 from __future__ import annotations
 
 import math
+import operator
 from typing import Optional
 
 from ..analysis.bearing_capacity import _Nc, _Ngamma, _Nq, BearingCapacityFormula, design_slope_factors, ground_slope_factors, inclination_factors, shape_factors
@@ -15,7 +16,9 @@ from ..analysis.stress import boussinesq_rect_centre
 from ..core.geometry import Column, RectangularFoundation
 from ..design.punching_shear import punching_shear_check
 from ..design.reinforcement import anchorage_length_ec2
+from . import fisura
 from . import presiones as pr
+from . import talud
 from .combinaciones import Comb, generar, selecciones
 from .modelo import Armado, ArmadoCalculado, Comprobacion, Estado, Estrato, Resultado, Zapata
 
@@ -23,13 +26,6 @@ GAMMA_W = 9.81
 DIAMETROS = (12, 16, 20, 25)
 SEPARACIONES = (250, 225, 200, 175, 150, 125, 100)
 PROF_INFLUENCIA = 1.5       # nº de anchos eficaces bajo la base en que se busca un estrato más débil
-
-# EN 1992-1-1 Tablas 7.2N y 7.3N: σs → (Ø máximo, separación máxima) para cada wk
-_FISURA = {
-    0.4: ((160, 40, 300), (200, 32, 300), (240, 20, 250), (280, 16, 200), (320, 12, 150), (360, 10, 100), (400, 8, 0)),
-    0.3: ((160, 32, 300), (200, 25, 250), (240, 16, 200), (280, 12, 150), (320, 10, 100), (360, 8, 50), (400, 6, 0)),
-    0.2: ((160, 25, 200), (200, 16, 150), (240, 12, 100), (280, 8, 50), (320, 6, 0), (360, 5, 0)),
-}
 
 
 # --------------------------------------------------------------------- terreno
@@ -122,7 +118,8 @@ def hundimiento(z: Zapata, b: _Base, e: Estrato, drenado: bool) -> dict[str, flo
     g_ef = e.gamma
     if zw is not None and zw < z.D + B:
         f = max(zw - z.D, 0.0) / B
-        g_ef = (e.gamma_sat - GAMMA_W) * (1 - f) + min(e.gamma, e.gamma_sat) * f
+        sat = e.gamma_sat or e.gamma            # sin γsat, γ da menos resistencia
+        g_ef = (sat - GAMMA_W) * (1 - f) + min(e.gamma, sat) * f
     t = (e.c * Nc * sc * max(ic, 0.0) * gc, q_ef * Nq * sq * iq * gq, 0.5 * g_ef * B * Ng * sg * ig * gg)
     r = sum(t)
     return dict(R=r * A, B=B, L=L, A=A, V=V, q=q_ef, c=e.c, phi=e.phi, g_ef=g_ef, Nq=Nq, Nc=Nc, Ng=Ng,
@@ -156,6 +153,88 @@ def estratos_influencia(z: Zapata) -> list[Estrato]:
             out.append(e)
         techo = base
     return out
+
+
+def estratos_profundos(z: Zapata) -> list[tuple[Estrato, float]]:
+    """(estrato, techo) de los que empiezan por debajo de la zona de influencia."""
+    limite = z.D + PROF_INFLUENCIA * min(z.Lx, z.Ly)
+    out, techo = [], 0.0
+    for e in z.estratos:
+        if techo >= limite - 1e-9:
+            out.append((e, techo))
+        techo += e.espesor
+    return out
+
+
+def capa_profunda(ds: float, B: float, L: float, A: float, H: float, e: Estrato, drenado: bool, q: float, gamma: float,
+                  gamma_Rv: float, xi: float = 0.0, theta: float = 90.0) -> tuple[float, float]:
+    """(tensión neta de cálculo, resistencia neta de cálculo) en el techo de un estrato profundo, kPa.
+
+    Zapata equivalente: la carga se reparte 2:1 hasta ese techo y allí se aplica el Anexo D. Se compara en valores netos
+    porque el peso del terreno intermedio ya estaba en equilibrio. ``ds``: incremento de tensión; ``q``: σ'v0 en el techo.
+    """
+    if not drenado:
+        ic = 0.5 * (1 + math.sqrt(max(0.0, 1 - H / (A * e.cu))))
+        dq = gamma * B * math.sin(math.radians(xi))
+        return ds, max((math.pi + 2) * e.cu * (1 + 0.2 * B / L) * ic * ground_slope_factors(xi)[0] - dq, 0.0) / gamma_Rv
+    gc, gq, gg = design_slope_factors(xi, e.phi)
+    phi = math.radians(e.phi)
+    Nq = _Nq(phi)
+    Nc, Ng = _Nc(phi, Nq), _Ngamma(phi, Nq, BearingCapacityFormula.CHEN_EC7)
+    sq, sc, sg = shape_factors(B, L, e.phi, Nq, Nc)
+    iq, ic, ig = inclination_factors(H, (ds + q) * A, A, e.c, e.phi, B_eff=B, L_eff=L, load_direction=theta)
+    r = e.c * Nc * sc * max(ic, 0.0) * gc + q * (Nq * sq * iq * gq - 1) + 0.5 * gamma * B * Ng * sg * ig * gg
+    return ds, max(r, 0.0) / gamma_Rv
+
+
+def _profundos(z: Zapata, elu: list[_Base]) -> tuple[list[tuple], list[str]]:
+    """(filas de comprobación, estratos sin datos a los que llega más del 20 % de su σ'v0)."""
+    filas, sin = [], []
+    tf = z.talud_frontal
+    xi = tf.angulo if tf else 0.0
+    quita = max(tension_efectiva(z, z.D) - tf.q, 0.0) if tf else 0.0
+    for e, techo in estratos_profundos(z):
+        t, s = techo - z.D, tension_efectiva(z, techo)
+        for b in elu:
+            if not b.dentro:
+                continue
+            lx, ly = pr.area_eficaz(b.ex, b.ey, z.Lx, z.Ly)
+            Bx, By = lx + t, ly + t
+            ds = max(b.V - tension_efectiva(z, z.D) * lx * ly, 0.0) / (Bx * By)
+            if e.phi is None and e.cu is None:
+                if ds >= 0.2 * s and e.nombre not in sin:
+                    sin.append(e.nombre)
+                continue
+            B, L = min(Bx, By), max(Bx, By)
+            H_L, H_B = (b.c.Vy, b.c.Vx) if Bx <= By else (b.c.Vx, b.c.Vy)
+            theta = math.degrees(math.atan2(abs(H_B), abs(H_L)))
+            mojado = z.nivel_freatico is not None and z.nivel_freatico < techo + B
+            for dren in (True, False):
+                if (e.phi if dren else e.cu) is None:
+                    continue
+                g = (e.gamma_sat or e.gamma) - GAMMA_W if mojado and dren else e.gamma
+                Ed, Rd = capa_profunda(ds, B, L, B * L, b.H, e, dren, max(s - quita, 0.0), g, z.coeficientes.gamma_Rv, xi, theta)
+                filas.append((_ratio(Ed, Rd), Ed, Rd, b.c.nombre,
+                              f"{e.nombre}, {'drenado' if dren else 'sin drenaje'}, a {_n(t)} m bajo la base; reparto 2:1, tensiones netas"))
+    return filas, sin
+
+
+def phi_base(e: Estrato) -> float:
+    """Rozamiento base-terreno rugoso (grados): φ'cv (EN 1997-1 §6.5.3(10)) o, si no se conoce, 3/4·φ' (CTE DB SE-C 4.2.3.1(4))."""
+    return e.phi_cv or 0.75 * e.phi
+
+
+def origen_phi_base(e: Estrato) -> str:
+    return "" if e.phi_cv else "; sin φ'cv, δ sale de 3/4·φ' (CTE 4.2.3.1)"
+
+
+def _tension(z: Zapata, b: _Base) -> float:
+    """Presión total V/A' (kPa), sin descontar la subpresión; con mucha excentricidad manda la efectiva."""
+    if not b.dentro:
+        return math.inf
+    q = b.V / math.prod(pr.area_eficaz(b.ex, b.ey, z.Lx, z.Ly))
+    lx, ly = pr.area_eficaz(b.My / b.V_total, b.Mx / b.V_total, z.Lx, z.Ly)
+    return max(q, b.V_total / (lx * ly))
 
 
 # ------------------------------------------------------------- comprobaciones
@@ -228,7 +307,18 @@ def _vuelco(z: Zapata) -> Comprobacion:
     return _comp(*datos, filas, "kN·m")
 
 
-def _geotecnia(z: Zapata, elu: list[_Base], car: list[_Base]) -> list[Comprobacion]:
+def _global(z: Zapata, rigida: bool) -> Comprobacion:
+    datos = ("global", "Estabilidad global junto al talud", "EN 1997-1 §6.5.1 y §11.5.1, DA-3")
+    try:
+        c, comb, lado, sit = talud.estabilidad_global(z, peso(z), rigida)
+    except talud.FaltaDato as err:
+        return _sin(*datos, str(err))
+    return _comp(*datos, [(1 / c.F, 1.0, c.F, comb, f"Bishop en deformación plana, talud hacia {lado}, {sit}; círculo con centro ({_n(c.xc)}; "
+                           f"{_n(c.yc)}) y R = {_n(c.R)} m desde el borde junto al talud, en superficie; "
+                           f"γM = {_n(z.coeficientes.gamma_M_global)}; Rd = F con valores de cálculo")], "")
+
+
+def _geotecnia(z: Zapata, elu: list[_Base], car: list[_Base], con_global: bool = True, rigida: bool = True) -> list[Comprobacion]:
     g = z.coeficientes
     out = [_vuelco(z)]
 
@@ -244,42 +334,54 @@ def _geotecnia(z: Zapata, elu: list[_Base], car: list[_Base]) -> list[Comprobaci
     zona = estratos_influencia(z)
     sin_datos = [e.nombre for e in zona if e.phi is None and e.cu is None]
     llanos = [e.nombre for e in zona if z.talud_frontal and e.phi is not None and e.phi <= z.talud_frontal.beta]
-    if llanos and not sin_datos:
+    con_q = z.q_adm is not None or z.q_Rk is not None
+    filas = []
+    for b in elu:
+        if not b.dentro:
+            filas.append((math.inf, b.V, 0.0, b.c.nombre, "la resultante cae fuera de la zapata o hay levantamiento"))
+            continue
+        for e in zona:
+            for dren in (True, False):
+                if (e.phi if dren else e.cu) is None or (dren and e.nombre in llanos):
+                    continue
+                r = hundimiento(z, b, e, dren)
+                Rd = r["R"] / g.gamma_Rv
+                Vd = r.get("V", b.V)
+                filas.append((_ratio(Vd, Rd), Vd, Rd, b.c.nombre,
+                              f"{e.nombre}, {'drenado' if dren else 'sin drenaje'}; "
+                              f"B'×L' = {_n(r['B'])}×{_n(r['L'])} m"))
+    # Un estrato sin datos no tapa a otro que falla
+    c = _comp(*datos, filas, "kN") if filas else None
+    if c and (c.estado is Estado.NO_CUMPLE or not (llanos or sin_datos)):
+        out.append(c)
+    elif llanos:
         out.append(_sin(*datos, f"φ' no supera la inclinación del talud en: {', '.join(llanos)}. La fórmula no vale."))
-    elif not sin_datos:
-        filas = []
-        for b in elu:
-            if not b.dentro:
-                filas.append((math.inf, b.V, 0.0, b.c.nombre, "la resultante cae fuera de la zapata o hay levantamiento"))
-                continue
-            for e in zona:
-                for dren in (True, False):
-                    if (e.phi if dren else e.cu) is None:
-                        continue
-                    r = hundimiento(z, b, e, dren)
-                    Rd = r["R"] / g.gamma_Rv
-                    Vd = r.get("V", b.V)
-                    filas.append((_ratio(Vd, Rd), Vd, Rd, b.c.nombre,
-                                  f"{e.nombre}, {'drenado' if dren else 'sin drenaje'}; "
-                                  f"B'×L' = {_n(r['B'])}×{_n(r['L'])} m"))
-        out.append(_comp(*datos, filas, "kN"))
-    elif z.q_adm is None and z.q_Rk is None:
+    elif not con_q:
         out.append(_sin(*datos, f"Falta φ' o cu en: {', '.join(sin_datos)}. Tampoco hay q_Rk ni tensión admisible."))
-    if z.talud_frontal:
-        out.append(_sin("global", "Estabilidad global junto al talud", "EN 1997-1 §6.5.1 y §11.5.1",
-                        "Hay terreno descendente: comprueba aparte la estabilidad del conjunto talud y cimentación."))
+    elif c:
+        c.detalle += f"; sin datos de {', '.join(sin_datos)}, que queda cubierto por la tensión del estudio"
+        out.append(c)
+    datos = ("hundimiento_profundo", "Hundimiento de estratos profundos", "EN 1997-1 §6.5.2, zapata equivalente")
+    filas, sin = _profundos(z, elu)
+    c = _comp(*datos, filas, "kPa") if filas else None
+    if sin and not con_q and not (c and c.estado is Estado.NO_CUMPLE):
+        out.append(_sin(*datos, f"Falta φ' o cu en: {', '.join(sin)}. Le llega más del 20 % de su tensión efectiva."))
+    elif c:
+        out.append(c)
+    if z.talud_frontal and con_global:
+        out.append(_global(z, rigida))
     if z.q_Rk is not None:
         filas = []
         for b in elu:
-            q = b.V / math.prod(pr.area_eficaz(b.ex, b.ey, z.Lx, z.Ly)) if b.dentro else math.inf
-            filas.append((q * g.gamma_Rv / z.q_Rk, q, z.q_Rk / g.gamma_Rv, b.c.nombre, f"V/A' en ELU; q_Rk dividida por {_n(g.gamma_Rv)}"))
+            q = _tension(z, b)
+            filas.append((q * g.gamma_Rv / z.q_Rk, q, z.q_Rk / g.gamma_Rv, b.c.nombre, f"V/A' en ELU, presión total; q_Rk dividida por {_n(g.gamma_Rv)}"))
         out.append(_comp("q_Rk", "Hundimiento con q_Rk del estudio", "EN 1997-1 §6.5.2", filas, "kPa"))
     if z.q_adm is not None:
         dq = ("q_adm", "Tensión admisible", "Estudio geotécnico, σ = V/A'")
         filas = []
         for b in car:
-            q = b.V / math.prod(pr.area_eficaz(b.ex, b.ey, z.Lx, z.Ly)) if b.dentro else math.inf
-            filas.append((q / z.q_adm, q, z.q_adm, b.c.nombre, "tensión bruta en ELS característica"))
+            q = _tension(z, b)
+            filas.append((q / z.q_adm, q, z.q_adm, b.c.nombre, "tensión bruta en ELS característica, con el agua"))
         out.append(_comp(*dq, filas, "kPa") if filas else _sin(*dq, "No hay combinaciones ELS-car."))
 
     # Deslizamiento
@@ -297,10 +399,10 @@ def _geotecnia(z: Zapata, elu: list[_Base], car: list[_Base]) -> list[Comprobaci
                 filas.append((math.inf if b.H > 0 else 0.0, b.H, 0.0, b.c.nombre, "sin contacto suficiente"))
                 continue
             if e.phi is not None:
-                delta = math.radians(e.phi * (1.0 if z.hormigonada_in_situ else 2 / 3))
+                delta = math.radians(phi_base(e) * (1.0 if z.hormigonada_in_situ else 2 / 3))
                 Rd = b.V * math.tan(delta) / g.gamma_Rh
                 filas.append((_ratio(b.H, Rd), b.H, Rd, b.c.nombre,
-                              f"drenado, δ = {_n(math.degrees(delta), 1)}°; sin c' ni empuje pasivo"))
+                              f"drenado, δ = {_n(math.degrees(delta), 1)}°; sin c' ni empuje pasivo{origen_phi_base(e)}"))
             if e.cu is not None:
                 lx, ly = pr.area_eficaz(b.ex, b.ey, z.Lx, z.Ly)
                 Rd = min(lx * ly * e.cu / g.gamma_Rh, 0.4 * b.V)
@@ -332,16 +434,25 @@ def _asiento(z: Zapata, car: list[_Base]) -> Comprobacion:
                            f"elástico, bajo el centro, hasta {_n(t, 1)} m bajo la base; no incluye consolidación")], "mm")
 
 
-def _elastico_max(sigma: float, wk: float) -> tuple[float, float]:
-    """(Ø máximo, separación máxima) sin cálculo directo de fisura."""
-    tab = _FISURA[wk]
-    if sigma <= tab[0][0]:
-        return tab[0][1], tab[0][2]
-    for (s0, d0, p0), (s1, d1, p1) in zip(tab, tab[1:]):
-        if sigma <= s1:
-            f = (sigma - s0) / (s1 - s0)
-            return d0 + f * (d1 - d0), p0 + f * (p1 - p0)
-    return 0.0, 0.0
+def separacion_barras(clave: str, nombre: str, barras: list[tuple[float, float]], h: float, phi_min: float = 0.0) -> Comprobacion:
+    """Separación entre ejes, hueco libre y diámetro mínimo de barras (Ø, s) dadas."""
+    smax = min(3000 * h, 300.0)
+    filas = []
+    for phi, s in barras:
+        libre, minimo = s - phi, max(phi, 25.0)
+        filas += [(s / smax, s, smax, "", "separación máxima, 3h y 300 mm (AN 9.3.1.1(3))"),
+                  (minimo / libre if libre > 0 else math.inf, minimo, libre, "", "Ed = hueco mínimo, con árido de 20 mm (§8.2(2)); Rd = hueco libre"),
+                  (phi_min / phi, phi_min, phi, "", "Ed = diámetro mínimo en zapatas (AN 9.8.2.1); Rd = el dado")]
+    return _comp(clave, nombre, "AN/UNE-EN 1992-1-1 §9.3.1.1, §8.2 y §9.8.2.1", filas, "mm")
+
+
+def alfa_patilla(phi: float, libre: float, rec: float) -> float:
+    """α1 de una patilla (EN 1992-1-1 Tabla 8.2): 0,7 solo si cd = min(a/2, c1) > 3Ø."""
+    return 0.7 if min(libre / 2, rec) > 3 * phi else 1.0
+
+
+def texto_fisura(wk: float, limite: float) -> str:
+    return f"wk = {_n(wk)} mm, límite {_n(limite, 1)}; Ed = tensión del acero, Rd = la que da ese límite"
 
 
 class _Eje:
@@ -406,12 +517,13 @@ class _Eje:
         n = math.ceil((self.ancho * 1e3 - 2 * self.z.recubrimiento - a.diametro) / a.separacion - 1e-9) + 1
         return n, n * math.pi * a.diametro ** 2 / 4
 
-    def fisuracion(self, a: Armado) -> tuple[float, float]:
-        """(aprovechamiento, σs)."""
+    def fisuracion(self, a: Armado) -> tuple[float, float, float]:
+        """(tensión del acero, tensión máxima admisible en MPa, abertura en mm)."""
         _, As = self.barras(a)
-        sigma = self.M_cp * 1e3 / (0.9 * self.d(a.diametro) * As)
-        dm, sm = _elastico_max(sigma, self.z.wk_max)
-        return min(_ratio(a.diametro, dm), _ratio(a.separacion, sm)), sigma
+        d = self.d(a.diametro)
+        sigma = self.M_cp * 1e3 / (0.9 * d * As)
+        w = fisura.seccion(a.diametro, a.separacion, As / self.ancho, self.z.h, d, self.z.fck)
+        return sigma, w.sigma_max(self.z.wk_max), w.abertura(sigma)
 
     def anclaje(self, a: Armado) -> tuple[float, float, float, bool]:
         """(aprovechamiento, necesaria, disponible, con patilla) en mm."""
@@ -427,9 +539,10 @@ class _Eje:
             nec = max(nec, lbd * disp / largo)      # referida a la misma longitud disponible
         if nec <= disp:
             return _ratio(nec, disp), nec, disp, False
-        # Patilla: α1 = 0,7 y se cuenta el tramo vertical que cabe en el canto
+        # Patilla: α1 y el tramo vertical que cabe en el canto
+        nec *= alfa_patilla(a.diametro, a.separacion - a.diametro, self.z.recubrimiento)
         vertical = min(self.z.h * 1e3 - 2 * self.z.recubrimiento, 15 * a.diametro)
-        return _ratio(0.7 * nec, disp + vertical), 0.7 * nec, disp + vertical, True
+        return _ratio(nec, disp + vertical), nec, disp + vertical, True
 
     def elegir(self) -> Armado:
         """El armado de menor área que cumple flexión, cuantía mínima, fisuración y anclaje."""
@@ -439,25 +552,45 @@ class _Eje:
             for s in SEPARACIONES:
                 a = Armado(diametro=phi, separacion=s)
                 _, As = self.barras(a)
-                if As >= nec and As < valor - 1e-6 and self.fisuracion(a)[0] <= 1 and self.anclaje(a)[0] <= 1:
+                if As >= nec and As < valor - 1e-6 and operator.le(*self.fisuracion(a)[:2]) and self.anclaje(a)[0] <= 1:
                     mejor, valor = a, As
         return mejor or Armado(diametro=DIAMETROS[-1], separacion=SEPARACIONES[-1])
 
-    def elegir_superior(self) -> Optional[ArmadoCalculado]:
-        """Armadura en cara superior si el peso flecta el vuelo despegado más de lo que resiste el hormigón en masa."""
+    def cortante_neg(self, plano: pr.Plano, w: float, d: float) -> float:
+        """Cortante hacia abajo del vuelo despegado."""
+        x = self.c / 2 + d
+        return max(0.0, *(-pr.vuelo(plano, w, self.eje, s, x, x)[0] for s in (1, -1)))
+
+    def elegir_superior(self, siempre: bool) -> Optional[ArmadoCalculado]:
+        """Armadura en cara superior si el peso flecta el vuelo despegado más de lo que resiste el hormigón en masa.
+
+        ``siempre``: aunque baste el hormigón en masa. Si ninguna basta, devuelve la mayor y falla la comprobación.
+        """
         fctd_pl = 0.8 * 0.7 * 0.30 * self.z.fck ** (2 / 3) / self.z.coeficientes.gamma_c
-        if self.M_neg <= fctd_pl * 1e3 * self.ancho * self.z.h ** 2 / 6:
+        if self.M_neg <= fctd_pl * 1e3 * self.ancho * self.z.h ** 2 / 6 and not siempre:
             return None
         for phi in DIAMETROS:
             d = self.d(phi)
             nec = max(self.as_flexion(self.M_neg, d), self.as_min(d))
             for s in SEPARACIONES:
-                a = Armado(diametro=phi, separacion=s)
-                n, As = self.barras(a)
+                n, As = self.barras(Armado(diametro=phi, separacion=s))
                 if As >= nec:
-                    return ArmadoCalculado(direccion=self.eje.upper(), cara="superior", diametro=phi, separacion=s,
-                                           n_barras=n, As=As, As_nec=nec, d=d)
-        return None
+                    break
+            if As >= nec:
+                break
+        return ArmadoCalculado(direccion=self.eje.upper(), cara="superior", diametro=phi, separacion=s, n_barras=n, As=As,
+                               As_nec=nec if math.isfinite(nec) else self.as_min(d), d=d)
+
+    def m_rd(self, As: float, d: float) -> float:
+        xb = As * self.fyd() / (self.ancho * 1e3 * self.fcd())          # profundidad del bloque, mm
+        zb = min(d * 1e3 - xb / 2, 0.95 * d * 1e3)
+        return min(As * self.fyd() * zb / 1e6, 0.295 * self.ancho * d ** 2 * self.fcd() * 1e3)
+
+    def v_rd(self, As: float, d: float) -> float:
+        rho = min(As / (self.ancho * d * 1e6), 0.02)
+        kk = min(1 + math.sqrt(0.2 / d), 2.0)
+        vc = max(0.18 / self.z.coeficientes.gamma_c * kk * (100 * rho * self.z.fck) ** (1 / 3), 0.035 * kk ** 1.5 * math.sqrt(self.z.fck))
+        return vc * self.ancho * d * 1e3
 
 
 def _hormigon(z: Zapata, elu: list[_Base], cp: list[_Base]) -> tuple[list[Comprobacion], list[ArmadoCalculado], list[str]]:
@@ -482,6 +615,8 @@ def _hormigon(z: Zapata, elu: list[_Base], cp: list[_Base]) -> tuple[list[Compro
     armados: list[ArmadoCalculado] = []
     ejes = (_Eje(z, "x"), _Eje(z, "y"))
     puestos: list[Armado] = []
+    superior: dict[str, ArmadoCalculado] = {}
+    traccion = any(b.c.N < 0 for b in elu)
     for eje in ejes:
         E, k = eje.eje.upper(), eje.eje
         for t in planos:
@@ -497,18 +632,15 @@ def _hormigon(z: Zapata, elu: list[_Base], cp: list[_Base]) -> tuple[list[Compro
         armados.append(ArmadoCalculado(direccion=E, diametro=a.diametro, separacion=a.separacion, n_barras=n, As=As,
                                        As_nec=max(nec, minimo) if math.isfinite(nec) else minimo, d=d, patilla=patilla))
         txt = armados[-1].texto
-        xb = As * eje.fyd() / (eje.ancho * 1e3 * eje.fcd())          # profundidad del bloque, mm
-        zb = min(d * 1e3 - xb / 2, 0.95 * d * 1e3)
-        MRd = min(As * eje.fyd() * zb / 1e6, 0.295 * eje.ancho * d ** 2 * eje.fcd() * 1e3)
+        MRd = eje.m_rd(As, d)
         comp.append(_comp(f"flexion_{k}", f"Flexión, barras según {E}", "EN 1992-1-1 §6.1 y §9.8.2",
                           [(_ratio(eje.M, MRd), eje.M, MRd, eje.comb, txt)], "kN·m"))
         comp.append(_comp(f"cuantia_{k}", f"Cuantía mínima según {E}", "EN 1992-1-1 §9.2.1.1",
                           [(minimo / As, minimo / 100, As / 100, "", f"Ed = mínima, Rd = dispuesta; {txt}")], "cm²"))
+        if z.armado_x if k == "x" else z.armado_y:
+            comp.append(separacion_barras(f"separacion_{k}", f"Separación de barras según {E}", [(a.diametro, a.separacion)], z.h, 12.0))
         filas = []
-        rho = min(As / (eje.ancho * d * 1e6), 0.02)
-        kk = min(1 + math.sqrt(0.2 / d), 2.0)
-        vc = max(0.18 / z.coeficientes.gamma_c * kk * (100 * rho * z.fck) ** (1 / 3), 0.035 * kk ** 1.5 * math.sqrt(z.fck))
-        VRd = vc * eje.ancho * d * 1e3
+        VRd = eje.v_rd(As, d)
         for b, plano, w in planos:
             V = max(eje.cortante(plano, w, d), 0.0)
             filas.append((V / VRd, V, VRd, b.c.nombre, "a un canto útil de la cara del pilar"))
@@ -516,15 +648,23 @@ def _hormigon(z: Zapata, elu: list[_Base], cp: list[_Base]) -> tuple[list[Compro
         comp.append(_comp(f"anclaje_{k}", f"Anclaje según {E}", "EN 1992-1-1 §8.4 y §9.8.2.2",
                           [(u_an, l_nec, l_disp, eje.comb, "con patilla" if patilla else "prolongación recta")], "mm"))
         if planos_cp:
-            u, sigma = eje.fisuracion(a)
-            comp.append(_comp(f"fisuracion_{k}", f"Fisuración según {E}", "EN 1992-1-1 §7.3.3",
-                              [(u, sigma, math.inf, eje.comb_cp, f"control indirecto, wk = {_n(z.wk_max, 1)} mm; Ed = σs")], "MPa"))
+            sigma, lim, wk = eje.fisuracion(a)
+            comp.append(_comp(f"fisuracion_{k}", f"Fisuración según {E}", "EN 1992-1-1 §7.3.4",
+                              [(sigma / lim, sigma, lim, eje.comb_cp, texto_fisura(wk, z.wk_max))], "MPa"))
         else:
-            comp.append(_sin(f"fisuracion_{k}", f"Fisuración según {E}", "EN 1992-1-1 §7.3.3", "No hay combinaciones ELS-cp."))
-        sup = eje.elegir_superior()
+            comp.append(_sin(f"fisuracion_{k}", f"Fisuración según {E}", "EN 1992-1-1 §7.3.4", "No hay combinaciones ELS-cp."))
+        sup = eje.elegir_superior(traccion)
+        if (Vn := max(eje.cortante_neg(plano, w, sup.d if sup else d) for _, plano, w in planos)) > 0:
+            VRn = eje.v_rd(sup.As if sup else 0.0, sup.d if sup else d)
+            comp.append(_comp(f"cortante_sup_{k}", f"Cortante del vuelo despegado según {E}", "EN 1992-1-1 §6.2.2",
+                              [(Vn / VRn, Vn, VRn, eje.comb_neg, "hacia abajo, a un canto útil de la cara del pilar")], "kN"))
         if sup:
             armados.append(sup)
-            avisos.append(f"Hay despegue con tracción en la cara superior según {E}: hace falta {sup.texto} arriba "
+            superior[k] = sup
+            MRn = eje.m_rd(sup.As, sup.d)
+            comp.append(_comp(f"flexion_sup_{k}", f"Flexión, cara superior según {E}", "EN 1992-1-1 §6.1",
+                              [(_ratio(eje.M_neg, MRn), eje.M_neg, MRn, eje.comb_neg, sup.texto)], "kN·m"))
+            avisos.append(f"Tracción en la cara superior según {E}: hace falta {sup.texto} arriba "
                           f"(M = {eje.M_neg:.0f} kN·m).")
 
     # Punzonamiento
@@ -537,30 +677,50 @@ def _hormigon(z: Zapata, elu: list[_Base], cp: list[_Base]) -> tuple[list[Compro
     nu = 0.6 * (1 - z.fck / 250)
     vmax = 0.4 * nu * ejes[0].fcd() * 1e3
     u0 = 2 * (z.pilar_x + z.pilar_y)
-    filas, filas0 = [], []
-    for b in elu:
-        if b.c.N <= 0:
-            continue
-        p = punching_shear_check(pad, col, b.c.N, z.fck, rho_x, rho_y, dm, z.coeficientes.gamma_c,
-                                 Mx_kNm=b.c.Mx, My_kNm=b.c.My)
-        filas.append((p.utilization, p.tau_sd, p.tau_rd_scaled_kPa, b.c.nombre,
-                      f"perímetro a {_n(p.a_crit_m)} m de la cara, β = {_n(p.beta)}"))
-        v0 = p.beta * b.c.N / (u0 * dm)
-        filas0.append((v0 / vmax, v0, vmax, b.c.nombre, "tensión máxima en el perímetro del pilar"))
-    if filas:
-        comp.append(_comp("punzonamiento", "Punzonamiento", "EN 1992-1-1 §6.4.4(2)", filas, "kPa"))
-        comp.append(_comp("biela", "Punzonamiento en la cara del pilar", "EN 1992-1-1 §6.4.5(3)", filas0, "kPa"))
-    if any(b.c.N < 0 for b in elu):
-        avisos.append("Hay combinaciones con el pilar traccionado: el arranque del pilar no se comprueba.")
+    casos = [("punzonamiento", "biela", "", 1.0, dm, rho_x, rho_y)]
+    if traccion:                                # con N < 0 el pilar tira hacia arriba y trabaja la armadura superior
+        sx, sy = superior["x"], superior["y"]
+        casos.append(("punzonamiento_sup", "biela_sup", " hacia arriba", -1.0, (sx.d + sy.d) / 2,
+                      sx.As / (z.Ly * sx.d * 1e6), sy.As / (z.Lx * sy.d * 1e6)))
+    for clave, clave0, hacia, signo, dm, rx, ry in casos:
+        filas, filas0 = [], []
+        for b in elu:
+            N = signo * b.c.N
+            if N <= 0:
+                continue
+            p = punching_shear_check(pad, col, N, z.fck, rx, ry, dm, z.coeficientes.gamma_c, Mx_kNm=b.c.Mx, My_kNm=b.c.My)
+            filas.append((p.utilization, p.tau_sd, p.tau_rd_scaled_kPa, b.c.nombre,
+                          f"perímetro a {_n(p.a_crit_m)} m de la cara, β = {_n(p.beta)}"))
+            v0 = p.beta * N / (u0 * dm)
+            filas0.append((v0 / vmax, v0, vmax, b.c.nombre, "tensión máxima en el perímetro del pilar"))
+        if filas:
+            comp.append(_comp(clave, "Punzonamiento" + hacia, "EN 1992-1-1 §6.4.4(2)", filas, "kPa"))
+            comp.append(_comp(clave0, "Punzonamiento en la cara del pilar" + hacia, "EN 1992-1-1 §6.4.5(3)", filas0, "kPa"))
+    if traccion:
+        avisos.append("Hay combinaciones con el pilar traccionado: el anclaje de sus esperas en la zapata no se comprueba.")
     return comp, armados, avisos
+
+
+def avisos_terreno(z: Zapata) -> list[str]:
+    fondo, base = sum(e.espesor for e in z.estratos), z.D + PROF_INFLUENCIA * min(z.Lx, z.Ly)
+    out = []
+    if fondo < base - 1e-9:
+        out.append(f"El terreno definido llega a {_n(fondo, 1)} m y la zona de influencia a {_n(base, 1)} m: se ha prolongado "
+                   f"«{z.estratos[-1].nombre}» sin que haya reconocimiento a esa profundidad.")
+    return out
 
 
 def comprobar(z: Zapata) -> Resultado:
     """Comprueba la zapata con todas las combinaciones y elige el armado si no se ha dado."""
+    return _comprobar(z)
+
+
+def _comprobar(z: Zapata, con_global: bool = True) -> Resultado:
     combs = generar(z)
     elu, car, cp = ([_Base(z, c) for c in combs[k]] for k in ("ELU", "ELS-car", "ELS-cp"))
-    comp = _geotecnia(z, elu, car) + [_asiento(z, car)]
-    c2, armados, avisos = _hormigon(z, elu, cp)
+    comp = _geotecnia(z, elu, car, con_global) + [_asiento(z, car)]
+    c2, armados, avisos = _hormigon(z, [_Base(z, c) for c in combs["ELU-hormigon"]], cp)
+    avisos += avisos_terreno(z)
     vuelo_max = max((z.Lx - z.pilar_x) / 2, (z.Ly - z.pilar_y) / 2)
     if vuelo_max > 3 * z.h:
         avisos.append(f"Vuelo de {_n(vuelo_max)} m, más de 3 cantos: la hipótesis de zapata rígida no es fiable.")
@@ -570,7 +730,7 @@ def comprobar(z: Zapata) -> Resultado:
         avisos.append("Hay varios estratos bajo la zapata: el hundimiento se comprueba con cada uno como si fuera "
                       "homogéneo desde la base y se toma el peor, lo que queda del lado de la seguridad.")
     return Resultado(zapata=z, comprobaciones=comp + c2, armados=armados, avisos=avisos,
-                     n_combinaciones=sum(len(v) for v in combs.values()))
+                     n_combinaciones=sum(len(v) for k, v in combs.items() if k != "ELU-hormigon"))
 
 
 def dimensionar(z: Zapata, relacion: Optional[float] = None, paso: float = 0.10, L_max: float = 8.0,
@@ -601,12 +761,12 @@ def dimensionar(z: Zapata, relacion: Optional[float] = None, paso: float = 0.10,
                 continue
             t = z.model_copy(update=dict(Lx=Lx, Ly=Ly, h=h))
             elu, car = ([_Base(t, c) for c in combs[k]] for k in ("ELU", "ELS-car"))
-            geo = _geotecnia(t, elu, car) + [_asiento(t, car)]
+            geo = _geotecnia(t, elu, car, False) + [_asiento(t, car)]
             falla = [c for c in geo if c.estado is Estado.NO_CUMPLE]
             if falla:
                 motivo = falla[0].nombre
                 continue
-            r = comprobar(t)
+            r = _comprobar(t, False)             # la estabilidad global es lenta: se mira al final
             falla = [c for c in r.comprobaciones if c.estado is Estado.NO_CUMPLE]
             if falla:
                 motivo = falla[0].nombre
@@ -617,7 +777,11 @@ def dimensionar(z: Zapata, relacion: Optional[float] = None, paso: float = 0.10,
             break
     if mejor is None:
         raise ValueError(f"ninguna zapata de hasta {L_max:g} m de lado y {h_max:g} m de canto cumple (falla: {motivo or 'geometría'})")
-    return comprobar(mejor)
+    r = comprobar(mejor)
+    if any(c.clave == "global" and c.estado is Estado.NO_CUMPLE for c in r.comprobaciones):
+        raise ValueError(f"la zapata de {_n(mejor.Lx)}×{_n(mejor.Ly)}×{_n(mejor.h)} m cumple todo salvo la estabilidad global junto al talud: "
+                         "aléjala del talud o baja el plano de apoyo")
+    return r
 
 
 __all__ = ["comprobar", "dimensionar", "hundimiento", "tension_efectiva", "subpresion", "peso", "estratos_influencia"]

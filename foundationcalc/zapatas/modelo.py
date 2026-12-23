@@ -16,7 +16,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-# ψ0, ψ1, ψ2 — EN 1990 Tabla A1.1 (edificación). Editables acción a acción.
+# ψ0, ψ1, ψ2 — CTE DB SE Tabla 4.2 y EN 1990 Tabla A1.1 (edificación). ψ1 no se usa. Editables acción a acción.
 PSI: dict[str, tuple[float, float, float]] = {
     "residencial": (0.7, 0.5, 0.3),
     "oficinas": (0.7, 0.5, 0.3),
@@ -27,7 +27,7 @@ PSI: dict[str, tuple[float, float, float]] = {
     "cubierta": (0.0, 0.0, 0.0),
     "nieve": (0.5, 0.2, 0.0),
     "nieve_altitud": (0.7, 0.5, 0.2),
-    "viento": (0.6, 0.2, 0.0),
+    "viento": (0.6, 0.5, 0.0),
     "temperatura": (0.6, 0.5, 0.0),
 }
 
@@ -41,20 +41,24 @@ class Coeficientes(_Base):
     """Coeficientes parciales. Por defecto, DA-2 con el Anejo Nacional español (edificación)."""
 
     gamma_G: float = Field(1.35, ge=1)
-    gamma_G_fav: float = Field(1.00, gt=0, le=1)
+    gamma_G_fav: float = Field(1.00, gt=0, le=1, description="En las comprobaciones del terreno, AN/UNE-EN 1997-1 Tabla A.3")
+    gamma_G_fav_hormigon: float = Field(0.80, gt=0, le=1, description="En las del hormigón, CTE DB SE Tabla 4.1; 1,00 en EN 1990")
     gamma_Q: float = Field(1.50, ge=1)
     gamma_Rv: float = Field(2.15, ge=1, description="Hundimiento, AN/UNE-EN 1997-1 Tabla A.5 (2,15 edificación; 1,85 otras)")
     gamma_Rh: float = Field(1.10, ge=1, description="Deslizamiento, AN/UNE-EN 1997-1 Tabla A.5")
     equ_G_dst: float = Field(1.10, ge=1)
     equ_G_stb: float = Field(0.90, gt=0, le=1)
     equ_Q_dst: float = Field(1.50, ge=1)
+    gamma_M_global: float = Field(1.80, ge=1, description="tan φ', c' y cu en estabilidad global, AN/UNE-EN 1997-1 Tabla A.4b "
+                                                          "(1,80 edificación; 1,50 otras)")
+    gamma_Q_global: float = Field(1.30, ge=1, description="AN/UNE-EN 1997-1 Tabla A.3b")
     gamma_c: float = Field(1.50, ge=1)
     gamma_s: float = Field(1.15, ge=1)
     alpha_cc: float = Field(1.00, gt=0, le=1)
 
     @classmethod
     def espana(cls, uso: Literal["edificacion", "otras"] = "edificacion") -> "Coeficientes":
-        return cls(gamma_Rv=2.15 if uso == "edificacion" else 1.85)
+        return cls() if uso == "edificacion" else cls(gamma_Rv=1.85, gamma_M_global=1.50)
 
     @classmethod
     def recomendados_ec7(cls) -> "Coeficientes":
@@ -79,6 +83,10 @@ class Accion(Esfuerzos):
     psi: Optional[tuple[float, float, float]] = None
     grupo: Optional[str] = Field(
         None, description="Las variables del mismo grupo son incompatibles entre sí (p. ej. viento +X y viento -X)")
+
+    origen: Optional[str] = Field(
+        None, description="Solo permanentes. Las de distinto origen se mayoran por separado (p. ej. un empuje de tierras y el peso "
+                          "que lo estabiliza). «peso» es el de la estructura, junto al peso propio y el relleno")
 
     @model_validator(mode="after")
     def _psi_definido(self):
@@ -110,6 +118,9 @@ class Estrato(_Base):
     gamma: float = Field(..., gt=0, description="Peso específico aparente")
     gamma_sat: Optional[float] = Field(None, gt=9.81)
     phi: Optional[float] = Field(None, gt=0, lt=50, description="φ' (grados)")
+    phi_cv: Optional[float] = Field(
+        None, gt=0, lt=50, description="φ' de estado crítico (grados), para el deslizamiento (EN 1997-1 §6.5.3(10)); vacío = "
+                                       "δ = 3/4·φ', CTE DB SE-C 4.2.3.1(4)")
     c: float = Field(0.0, ge=0, description="c' (kPa)")
     cu: Optional[float] = Field(None, gt=0, description="cu (kPa); si se da, se comprueba además a corto plazo")
     E: Optional[float] = Field(None, gt=0, description="Módulo de deformación (MPa)")
@@ -126,7 +137,10 @@ class TaludFrontal(_Base):
     xi: Optional[float] = Field(None, ge=0, le=45, description="Ángulo ξ de la superficie libre equivalente (grados); vacío = β")
     q: float = Field(0.0, ge=0, description="Presión sobre la superficie equivalente (kPa); solo con ξ")
     berma: float = Field(0.0, ge=0, description="Distancia del borde de la zapata a la coronación del talud (m), para la estabilidad global")
-    altura: Optional[float] = Field(None, gt=0, description="Altura del talud (m), para la estabilidad global; vacío = indefinido")
+    altura: Optional[float] = Field(None, gt=0, description="Altura del talud (m), para la estabilidad global. Vacío: esa comprobación "
+                                                            "queda sin hacer")
+    lado: Optional[Literal["+x", "-x", "+y", "-y"]] = Field(
+        None, description="Lado de la zapata o losa hacia el que baja el terreno; vacío = el más desfavorable. En muros no se usa")
 
     @model_validator(mode="after")
     def _equivalente(self):
@@ -171,9 +185,9 @@ class Zapata(_Base):
                                 "se divide por γR;v y se compara en ELU. No es la tensión admisible")
     acciones: list[Accion] = Field(default_factory=list)
     combinaciones: list[CombinacionDirecta] = Field(default_factory=list)
-    hormigonada_in_situ: bool = Field(True, description="True: δ = φ'. False (prefabricada lisa): δ = 2/3 φ'")
+    hormigonada_in_situ: bool = Field(True, description="True: δ = φ'cv, o 3/4 φ' si no se conoce. False (prefabricada lisa): 2/3 de eso")
     asiento_limite: float = Field(25.0, gt=0, description="mm")
-    wk_max: Literal[0.2, 0.3, 0.4] = 0.3
+    wk_max: Literal[0.1, 0.2, 0.3, 0.4] = Field(0.3, description="mm; 0,1 en ambientes XS3, XA2 y XA3 (Anejo español)")
     armado_x: Optional[Armado] = Field(None, description="Barras paralelas a X; vacío = lo elige el programa")
     armado_y: Optional[Armado] = None
     coeficientes: Coeficientes = Field(default_factory=Coeficientes)

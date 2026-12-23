@@ -10,8 +10,8 @@ from foundationcalc.zapatas import PSI, Coeficientes, Resultado, Zapata, comprob
 from foundationcalc.zapatas.__main__ import _ejemplo
 from foundationcalc.zapatas.entrada import PLANTILLA_CSV, calcular_lote, tabla_a_csv, tabla_lote
 
-_COLS_ACC = ["nombre", "tipo", "categoria", "grupo", "N", "Mx", "My", "Vx", "Vy"]
-_COLS_EST = ["nombre", "espesor", "gamma", "gamma_sat", "phi", "c", "cu", "E"]
+_COLS_ACC = ["nombre", "tipo", "categoria", "origen", "grupo", "N", "Mx", "My", "Vx", "Vy"]
+_COLS_EST = ["nombre", "espesor", "gamma", "gamma_sat", "phi", "phi_cv", "c", "cu", "E"]
 _ESFUERZOS = ("N", "Mx", "My", "Vx", "Vy")
 
 
@@ -32,7 +32,7 @@ def _filas(df: pd.DataFrame) -> list[dict]:
     return out
 
 
-def talud_frontal(st, num, base, clave: str, global_: bool = False) -> dict | None:
+def talud_frontal(st, num, base, clave: str, muro: bool = False) -> dict | None:
     """Controles del terreno descendente. ``num(sitio, etiqueta, valor, paso, clave, **kw)`` crea cada número."""
     with st.expander("Terreno descendente junto a la cimentación", expanded=base is not None):
         if not st.checkbox("El terreno baja delante o al lado", base is not None, key=f"tal_si{clave}"):
@@ -42,12 +42,14 @@ def talud_frontal(st, num, base, clave: str, global_: bool = False) -> dict | No
              "xi": num(c[1], "Ángulo equivalente ξ (°)", base.xi if base else None, 1.0,
                        help="Vacío = β, como si el talud naciera en el borde de la zapata"),
              "q": num(c[2], "Presión sobre la superficie equivalente (kPa)", base.q if base else 0.0, 1.0, help="Solo junto con ξ")}
-        if global_:
-            c = st.columns(2)
-            d["berma"] = num(c[0], "Distancia al talud (m)", base.berma if base else 0.0, 0.5)
-            d["altura"] = num(c[1], "Altura del talud (m)", base.altura if base else None, 0.5, help="Vacío = indefinido")
-        else:
-            st.caption("La estabilidad global junto al talud no se comprueba aquí: el resultado quedará INCOMPLETO.")
+        c = st.columns(2 if muro else 3)
+        d["berma"] = num(c[0], "Distancia al talud (m)", base.berma if base else 0.0, 0.5)
+        d["altura"] = num(c[1], "Altura del talud (m)", base.altura if base else None, 0.5,
+                          help="Sin ella no se puede comprobar la estabilidad global y el resultado queda INCOMPLETO")
+        if not muro:
+            lados = [None, "+x", "-x", "+y", "-y"]
+            d["lado"] = c[2].selectbox("Lado hacia el que baja", lados, lados.index(base.lado if base else None), key=f"tal_lado{clave}",
+                                       format_func=lambda x: x.upper() if x else "El más desfavorable")
         return d
 
 
@@ -71,11 +73,13 @@ def _datos(base: Zapata, v: int) -> dict:
 
     st.markdown("**Esfuerzos característicos en la base del pilar** (kN, kN·m; N positivo comprime)")
     acc = pd.DataFrame([a.model_dump(include=set(_COLS_ACC)) for a in base.acciones], columns=_COLS_ACC)
-    acc = acc.astype({k: float for k in _ESFUERZOS} | {k: object for k in _COLS_ACC[:4]})
+    acc = acc.astype({k: float for k in _ESFUERZOS} | {k: object for k in _COLS_ACC[:5]})
     numero = st.column_config.NumberColumn
     acc = st.data_editor(acc, num_rows="dynamic", width="stretch", key=f"acc{v}", column_config={
         "tipo": st.column_config.SelectboxColumn(options=["G", "Q"], required=True),
         "categoria": st.column_config.SelectboxColumn("categoría (ψ)", options=list(PSI)),
+        "origen": st.column_config.TextColumn(help="Solo en G. Las permanentes de distinto origen se mayoran por separado: un empuje de "
+                                                   "tierras y el peso que lo estabiliza. «peso» es el de la estructura. Vacío: va con el peso si solo comprime"),
         "grupo": st.column_config.TextColumn(help="Las variables del mismo grupo no actúan a la vez (viento +X, viento -X…)")})
     if base.combinaciones:
         st.info("El proyecto trae combinaciones ya mayoradas. Se usan esas mientras la tabla de acciones esté vacía.")
@@ -83,7 +87,7 @@ def _datos(base: Zapata, v: int) -> dict:
     est = pd.DataFrame([e.model_dump() for e in base.estratos], columns=_COLS_EST)
     est = est.astype({k: float for k in _COLS_EST[1:]})
     est = st.data_editor(est, num_rows="dynamic", width="stretch", key=f"est{v}", column_config={
-        "gamma": numero("γ"), "gamma_sat": numero("γ sat"), "phi": numero("φ'"), "c": numero("c'"),
+        "gamma": numero("γ"), "gamma_sat": numero("γ sat"), "phi": numero("φ'"), "phi_cv": numero("φ'cv", help="De estado crítico, para el deslizamiento. Vacío = 3/4·φ'"), "c": numero("c'"),
         "espesor": numero("espesor (m)"), "E": numero("E (MPa)")})
     d["estratos"] = _filas(est)
     d["acciones"] = [{**f} for f in _filas(acc)]
@@ -102,14 +106,14 @@ def _datos(base: Zapata, v: int) -> dict:
         d["gamma_relleno"] = num(c[3], "γ relleno (kN/m³)", base.gamma_relleno, 0.5)
         c = st.columns(4)
         d["asiento_limite"] = num(c[0], "Asiento límite (mm)", base.asiento_limite, 5.0)
-        d["wk_max"] = c[1].selectbox("Fisura wk (mm)", [0.2, 0.3, 0.4], [0.2, 0.3, 0.4].index(base.wk_max), key=f"wk{v}")
+        d["wk_max"] = c[1].selectbox("Fisura wk (mm)", [0.1, 0.2, 0.3, 0.4], [0.1, 0.2, 0.3, 0.4].index(base.wk_max), key=f"wk{v}")
         d["q_adm"] = num(c[2], "Tensión admisible bruta (kPa)", base.q_adm, 10.0,
                          help="Solo si el estudio geotécnico la da; se comprueba en ELS además del hundimiento")
-        d["hormigonada_in_situ"] = c[3].checkbox("Hormigonada in situ (δ = φ')", base.hormigonada_in_situ, key=f"insitu{v}")
+        d["hormigonada_in_situ"] = c[3].checkbox("Hormigonada in situ", base.hormigonada_in_situ, key=f"insitu{v}")
         d["q_Rk"] = num(st, "Resistencia característica al hundimiento q_Rk (kPa)", base.q_Rk, 10.0,
                         help="Sin coeficientes: se divide por γR;v y se compara en ELU. No es la tensión admisible")
         g = base.coeficientes.model_dump()
-        etiquetas = {"gamma_G": "γG", "gamma_G_fav": "γG favorable", "gamma_Q": "γQ", "gamma_Rv": "γR;v hundimiento",
+        etiquetas = {"gamma_G": "γG", "gamma_G_fav": "γG favorable, terreno", "gamma_G_fav_hormigon": "γG favorable, hormigón", "gamma_Q": "γQ", "gamma_Rv": "γR;v hundimiento",
                      "gamma_Rh": "γR;h deslizamiento", "equ_G_dst": "EQU γG,dst", "equ_G_stb": "EQU γG,stb",
                      "equ_Q_dst": "EQU γQ,dst", "gamma_c": "γc", "gamma_s": "γs", "alpha_cc": "αcc"}
         c = st.columns(4)
@@ -202,7 +206,7 @@ def _lote() -> None:
 
 def pagina() -> None:
     st.header("Zapata aislada")
-    st.caption("EN 1997-1 DA-2 con Anejo Nacional español y EN 1992-1-1. Pilar centrado, situación persistente (sin sismo).")
+    st.caption("EN 1997-1 DA-2 con Anejo Nacional español y EN 1992-1-1. Pilar centrado, situación persistente (sin sismo ni situaciones accidentales).")
     f = st.file_uploader("Abrir proyecto (JSON)", type="json")
     if f is not None and st.session_state.get("zapata_fichero") != f.file_id:
         try:

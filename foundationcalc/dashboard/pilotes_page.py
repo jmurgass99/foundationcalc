@@ -57,11 +57,13 @@ def _datos(b: Pilotaje, v: int) -> dict:
 
     st.markdown("**Esfuerzos característicos en la base del pilar** (kN, kN·m; N positivo comprime)")
     acc = pd.DataFrame([a.model_dump(include=set(_COLS_ACC)) for a in b.acciones], columns=_COLS_ACC)
-    acc = acc.astype({k: float for k in _ESFUERZOS} | {k: object for k in _COLS_ACC[:4]})
+    acc = acc.astype({k: float for k in _ESFUERZOS} | {k: object for k in _COLS_ACC[:5]})
     numero = st.column_config.NumberColumn
     d["acciones"] = _filas(st.data_editor(acc, num_rows="dynamic", width="stretch", key=f"pil_acc{v}", column_config={
         "tipo": st.column_config.SelectboxColumn(options=["G", "Q"], required=True),
         "categoria": st.column_config.SelectboxColumn("categoría (ψ)", options=list(PSI)),
+        "origen": st.column_config.TextColumn(help="Solo en G. Las permanentes de distinto origen se mayoran por separado: un empuje de "
+                                                   "tierras y el peso que lo estabiliza. «peso» es el de la estructura. Vacío: va con el peso si solo comprime"),
         "grupo": st.column_config.TextColumn(help="Las variables del mismo grupo no actúan a la vez")}))
     d["combinaciones"] = [] if d["acciones"] else [x.model_dump() for x in b.combinaciones]
     psi = {a.nombre: a.psi for a in b.acciones if a.psi is not None}
@@ -93,7 +95,8 @@ def _datos(b: Pilotaje, v: int) -> dict:
         num(c[1], "Desplazamiento límite (mm)", "desplazamiento_limite", 5.0)
         num(c[2], "Tope estructural (MPa)", "tope", 0.5, help="Vacío = Anejo español, Tabla A.22a")
         num(c[3], "Desvío de ejecución (m)", "excentricidad", 0.01, help="Vacío = 0,1·D, máximo 0,15 m")
-        etiquetas = {"gamma_G": "γG", "gamma_G_fav": "γG favorable", "gamma_Q": "γQ", "gamma_b": "γb punta", "gamma_s": "γs fuste",
+        num(st, "γ de las tierras sobre el encepado (kN/m³)", "gamma_relleno", 0.5)
+        etiquetas = {"gamma_G": "γG", "gamma_G_fav": "γG favorable, terreno", "gamma_G_fav_hormigon": "γG favorable, hormigón", "gamma_Q": "γQ", "gamma_b": "γb punta", "gamma_s": "γs fuste",
                      "gamma_st": "γs;t tracción", "modelo": "Modelo, compresión", "modelo_t": "Modelo, tracción",
                      "reduccion_traccion": "Fuste tracción/compresión", "gamma_horizontal": "γR rotura horizontal",
                      "gamma_c": "γc", "gamma_s_acero": "γs acero", "alpha_cc": "αcc", "kf": "kf in situ"}
@@ -130,7 +133,7 @@ def _mostrar(r: ResultadoPilotaje) -> None:
 def pagina() -> None:
     st.header("Pilotes")
     st.caption("EN 1997-1 DA-2 con Anejo Nacional español, resistencias unitarias del CTE DB SE-C y EN 1992-1-1. "
-               "Pilotes iguales bajo un encepado rígido con pilar centrado, situación persistente (sin sismo).")
+               "Pilotes iguales bajo un encepado rígido con pilar centrado, situación persistente (sin sismo ni situaciones accidentales).")
     v = st.session_state.setdefault("pil_v", 0)
     f = st.file_uploader("Abrir un pilotaje guardado (JSON)", type="json", key="pil_abrir")
     if f is not None and st.session_state.get("pil_fichero") != f.file_id:

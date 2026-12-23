@@ -37,7 +37,8 @@ class CoeficientesPilote(_Base):
     """Por defecto, DA-2 con el Anejo Nacional español (edificación)."""
 
     gamma_G: float = Field(1.35, ge=1)
-    gamma_G_fav: float = Field(1.00, gt=0, le=1)
+    gamma_G_fav: float = Field(1.00, gt=0, le=1, description="En las comprobaciones del terreno, AN/UNE-EN 1997-1 Tabla A.3")
+    gamma_G_fav_hormigon: float = Field(0.80, gt=0, le=1, description="En las del hormigón, CTE DB SE Tabla 4.1; 1,00 en EN 1990")
     gamma_Q: float = Field(1.50, ge=1)
     gamma_b: float = Field(1.55, ge=1, description="Punta, AN/UNE-EN 1997-1 Tablas A.6 a A.8")
     gamma_s: float = Field(1.55, ge=1, description="Fuste a compresión")
@@ -108,6 +109,7 @@ class Pilotaje(_Base):
     recubrimiento: float = Field(75.0, ge=25, description="Del pilote, mm")
     recubrimiento_encepado: float = Field(50.0, ge=25)
     gamma_hormigon: float = Field(25.0, gt=0)
+    gamma_relleno: float = Field(18.0, ge=0, description="Tierras sobre el encepado, hasta la superficie")
     asiento_limite: float = Field(25.0, gt=0, description="mm")
     desplazamiento_limite: float = Field(10.0, gt=0, description="Horizontal en cabeza, mm")
     armado: Optional[ArmadoPilote] = Field(None, description="Vacío = lo elige el programa")

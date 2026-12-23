@@ -11,7 +11,7 @@ from reportlab.lib.units import mm
 from reportlab.platypus import KeepTogether, PageBreak, Spacer, Table
 
 from ..zapatas.calculo import peso, subpresion
-from ..zapatas.memoria import _H1, _H2, COLOR, _montar, _p, _tabla, _tabla_comprobaciones, n, ORIGEN_TALUD
+from ..zapatas.memoria import _H1, _H2, COLOR, _montar, _p, _tabla, _tabla_comprobaciones, n, ORIGEN_TALUD, descripcion_talud
 from .calculo import _area, como_zapata, resultante
 from .modelo import Losa, ResultadoLosa
 
@@ -86,11 +86,13 @@ HIPOTESIS = (
     "la rotura local bajo un pilar.",
     "El cortante es la media en un ancho 2d. El punzonamiento descuenta la reacción del terreno calculada dentro de cada perímetro. "
     "El momento de punzonamiento es el de equilibrio respecto al centro de cada perímetro, con el pilar y la reacción del terreno que encierra "
-    "(§6.4.3(3) y Tabla 6.1). β no baja de 1,15, 1,40 en borde y 1,50 en esquina. Un pilar es de borde si el perímetro prolongado hasta el borde es más corto (§6.4.2(4)) o si el borde está a menos de 2d. El resultado en borde y esquina no está contrastado con un ejemplo publicado. No se dimensiona armadura transversal.",
+    "(§6.4.3(3) y Tabla 6.1). β no baja de 1,15, 1,40 en borde y 1,50 en esquina. Un pilar es de borde si el perímetro prolongado hasta el borde es más corto (§6.4.2(4)) o si el borde está a menos de 2d. El resultado en borde y esquina no está contrastado con un ejemplo publicado. Con el pilar traccionado se comprueba también hacia arriba. No se dimensiona armadura transversal.",
     "El asiento es elástico y solo de la tensión neta: el de la bruta, reducido en proporción a lo excavado. No incluye consolidación, "
     "fluencia ni recompresión del fondo. La distorsión se calcula con la tensión bruta.",
     "Límites de asiento y distorsión: orientativos, del Anexo H de EN 1997-1, que es informativo. Deben fijarse en cada proyecto.",
-    "No se comprueban sismo, estabilidad global, retracción, esperas, juntas, estanquidad ni fases de obra.",
+    "Las cargas permanentes de distinto origen se mayoran por separado (EN 1990, nota 3 de la Tabla A1.2(B)). Sin origen declarado, van "
+    "con el peso las que solo comprimen en vertical y las demás se toman independientes.",
+    "No se comprueban sismo, situaciones accidentales (EN 1990, 6.11), retracción, esperas, juntas, estanquidad ni fases de obra.",
 )
 
 
@@ -109,16 +111,16 @@ def _losa(r: ResultadoLosa) -> list:
                                                f"Freático a {n(l.nivel_freatico)} m; subpresión {n(subpresion(z), 1)} kPa."),
         ("Sin módulo de balasto." if l.ks is None else f"Balasto de la losa ks = {n(l.ks / 1e3, 1)} MN/m³, con variación ×/÷ {n(l.variacion_ks, 1)}."
          + "".join(f" Zona x {n(z.x0)} a {n(z.x1)}, y {n(z.y0)} a {n(z.y1)} m: {n(z.ks / 1e3, 1)} MN/m³." for z in l.zonas_ks))
-        + ("" if l.talud_frontal is None else f" Terreno descendente junto a la losa, β = {n(l.talud_frontal.beta, 1)}°; "
-                                              "la estabilidad global no se comprueba aquí. " + ORIGEN_TALUD)
+        + ("" if l.talud_frontal is None else f" Terreno descendente junto a la losa, β = {n(l.talud_frontal.beta, 1)}°"
+                                              + descripcion_talud(l.talud_frontal) + ORIGEN_TALUD)
         + ("" if l.q_Rk is None else f" Resistencia característica q_Rk = {n(l.q_Rk, 0)} kPa.")
         + (f" Elementos de {n(r.elemento[0])} × {n(r.elemento[1])} m." if r.elemento else ""),
-        f"DA-2: γG = {n(g.gamma_G)}/{n(g.gamma_G_fav)}; γQ = {n(g.gamma_Q)}; γR;v = {n(g.gamma_Rv)}; γR;h = {n(g.gamma_Rh)}; "
+        f"DA-2: γG = {n(g.gamma_G)}/{n(g.gamma_G_fav)} (terreno, AN/UNE-EN 1997-1) y {n(g.gamma_G_fav_hormigon)} (hormigón, {'CTE DB SE Tabla 4.1' if g.gamma_G_fav_hormigon == 0.8 else 'valor elegido'}); γQ = {n(g.gamma_Q)}; γR;v = {n(g.gamma_Rv)}; γR;h = {n(g.gamma_Rh)}; "
         f"γc = {n(g.gamma_c)}; γs = {n(g.gamma_s)}. UPL: {n(l.upl_G_dst)}/{n(l.upl_G_stb)}.")]
     s.append(_p("Terreno", _H2))
-    s.append(_tabla(["Estrato", "Espesor (m)", "γ (kN/m³)", "γsat", "φ' (°)", "c' (kPa)", "cu (kPa)", "E (MPa)"],
-                    [[t.nombre, n(t.espesor), n(t.gamma, 1), n(t.gamma_sat, 1), n(t.phi, 1), n(t.c, 1), n(t.cu, 1), n(t.E, 1)]
-                     for t in l.estratos], [38, 20, 20, 18, 18, 20, 20, 20]))
+    s.append(_tabla(["Estrato", "Espesor (m)", "γ (kN/m³)", "γsat", "φ' (°)", "φ'cv", "c' (kPa)", "cu (kPa)", "E (MPa)"],
+                    [[t.nombre, n(t.espesor), n(t.gamma, 1), n(t.gamma_sat, 1), n(t.phi, 1), n(t.phi_cv, 1), n(t.c, 1), n(t.cu, 1), n(t.E, 1)]
+                     for t in l.estratos], [34, 20, 20, 16, 16, 16, 18, 18, 18]))
     s.append(_p("Resultante de cada hipótesis en el centro de la losa", _H2))
     filas = []
     for i, h in enumerate(l.hipotesis):

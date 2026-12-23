@@ -70,7 +70,9 @@ HIPOTESIS = (
     "español no da un coeficiente propio.",
     "Hormigón con diámetro de cálculo reducido y γc·kf en pilotes in situ. Tope estructural con la combinación cuasipermanente.",
     "Asiento elástico (CTE F.44 a F.48), sin consolidación.",
-    "No se comprueban sismo, pandeo, fisuración del pilote, empujes horizontales de suelos blandos cargados, estabilidad global, "
+    "Las cargas permanentes de distinto origen se mayoran por separado (EN 1990, nota 3 de la Tabla A1.2(B)). Sin origen declarado, van "
+    "con el peso las que solo comprimen en vertical y las demás se toman independientes.",
+    "No se comprueban sismo, situaciones accidentales (EN 1990, 6.11), pandeo, fisuración del pilote, empujes horizontales de suelos blandos cargados, estabilidad global, "
     "asientos diferenciales entre encepados ni vigas de atado.",
 )
 
@@ -88,7 +90,7 @@ def _pilotaje(r: ResultadoPilotaje) -> list:
         f"{n(p.pilar_y)} m. " + ("Sin freático." if p.nivel_freatico is None else f"Freático a {n(p.nivel_freatico)} m."),
         f"Hormigón fck = {n(p.fck, 0)} MPa, acero fyk = {n(p.fyk, 0)} MPa. Recubrimiento {n(p.recubrimiento, 0)} mm en pilotes y "
         f"{n(p.recubrimiento_encepado, 0)} mm en encepado.",
-        f"DA-2: γG = {n(g.gamma_G)}/{n(g.gamma_G_fav)}; γQ = {n(g.gamma_Q)}; γb = {n(g.gamma_b)}; γs = {n(g.gamma_s)}; "
+        f"DA-2: γG = {n(g.gamma_G)}/{n(g.gamma_G_fav)} (terreno, AN/UNE-EN 1997-1) y {n(g.gamma_G_fav_hormigon)} (hormigón, {'CTE DB SE Tabla 4.1' if g.gamma_G_fav_hormigon == 0.8 else 'valor elegido'}); γQ = {n(g.gamma_Q)}; γb = {n(g.gamma_b)}; γs = {n(g.gamma_s)}; "
         f"γs;t = {n(g.gamma_st)}; modelo {n(g.modelo)} a compresión y {n(g.modelo_t)} a tracción. "
         f"γc = {n(g.gamma_c)}; kf = {n(g.kf if p.ejecucion != 'hincado' else 1.0)}; γs acero = {n(g.gamma_s_acero)}.")]
     s.append(_p("Terreno", _H2))

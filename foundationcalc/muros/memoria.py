@@ -58,11 +58,12 @@ HIPOTESIS = (
     "Empuje activo de Rankine en el plano vertical por el final del talón; en el alzado, Rankine sobre su altura. "
     "Exige que el muro pueda moverse: no vale para muros arriostrados o de sótano.",
     "Sobrecarga uniforme, actuando solo detrás del talón o también encima; se toma el caso peor de cada comprobación.",
+    "La cohesión del relleno descuenta empuje con grieta de tracción seca, y la presión no baja de 0,25·σ'v (CTE DB SE-C 6.2.5).",
     "Hundimiento por EN 1997-1 Anexo D, sin factores de profundidad, con cada estrato de la zona de influencia por separado.",
-    "Estabilidad global con círculos (Bishop simplificado) que pasan bajo toda la zapata. No se buscan superficies planas "
+    "Estabilidad global con círculos (Bishop simplificado) que pasan bajo toda la zapata y, con talud delante, también por el talud solo. No se buscan superficies planas "
     "ni quebradas por capas débiles.",
     "Asiento elástico con las tensiones de Boussinesq, incluido el relleno nuevo hasta cuatro alturas detrás; sin consolidación.",
-    "El armado del alzado es constante en altura. No se comprueban sismo, empuje de compactación, rasante en la junta "
+    "El armado del alzado es constante en altura. No se comprueban sismo, situaciones accidentales (EN 1990, 6.11), empuje de compactación, rasante en la junta "
     "alzado-zapata, retracción y temperatura más allá de la cuantía mínima, ni sifonamiento.",
 )
 
@@ -81,7 +82,7 @@ def _muro(r: ResultadoMuro) -> list:
         + f". Sobrecarga {n(m.sobrecarga, 1)} kPa. Agua: {agua}.",
         f"Hormigón fck = {n(m.fck, 0)} MPa, acero fyk = {n(m.fyk, 0)} MPa. Recubrimiento {n(m.recubrimiento, 0)} mm en alzado "
         f"y {n(m.recubrimiento_zapata, 0)} mm en zapata.",
-        f"{m.enfoque}: γG = {n(g.gamma_G)}/{n(g.gamma_G_fav)}; γQ = {n(g.gamma_Q)}; γR;v = {n(g.gamma_Rv)}; γR;h = {n(g.gamma_Rh)}; "
+        f"{m.enfoque}: γG = {n(g.gamma_G)}/{n(g.gamma_G_fav)} (terreno, AN/UNE-EN 1997-1) y {n(g.gamma_G_fav_hormigon)} (hormigón, {'CTE DB SE Tabla 4.1' if g.gamma_G_fav_hormigon == 0.8 else 'valor elegido'}); γQ = {n(g.gamma_Q)}; γR;v = {n(g.gamma_Rv)}; γR;h = {n(g.gamma_Rh)}; "
         f"γR;e = {n(g.gamma_Re)}; γc = {n(g.gamma_c)}; γs = {n(g.gamma_s)}. EQU: {n(g.equ_G_dst)}/{n(g.equ_G_stb)}/{n(g.equ_Q_dst)}. "
         f"Estabilidad global (DA-3): γM = {n(g.gamma_M_global)}; γQ = {n(g.gamma_Q_global)}.")]
     s.append(_p("Terreno", _H2))
@@ -92,10 +93,10 @@ def _muro(r: ResultadoMuro) -> list:
                 + f". Hundimiento con ξ = {n(t.angulo, 1)}° y q = {n(t.q, 1)} kPa. " + ORIGEN_TALUD)))
     if m.q_Rk is not None:
         s.append(_p(f"Resistencia característica al hundimiento del estudio: q_Rk = {n(m.q_Rk, 0)} kPa."))
-    s.append(_tabla(["Estrato", "Espesor (m)", "γ (kN/m³)", "γsat", "φ' (°)", "c' (kPa)", "cu (kPa)", "E (MPa)"],
-                    [[nombre, esp, n(e.gamma, 1), n(e.gamma_sat, 1), n(e.phi, 1), n(e.c, 1), n(e.cu, 1), n(e.E, 1)]
+    s.append(_tabla(["Estrato", "Espesor (m)", "γ (kN/m³)", "γsat", "φ' (°)", "φ'cv", "c' (kPa)", "cu (kPa)", "E (MPa)"],
+                    [[nombre, esp, n(e.gamma, 1), n(e.gamma_sat, 1), n(e.phi, 1), n(e.phi_cv, 1), n(e.c, 1), n(e.cu, 1), n(e.E, 1)]
                      for nombre, esp, e in [(f"Relleno: {m.relleno.nombre}", "-", m.relleno)]
-                     + [(e.nombre, n(e.espesor), e) for e in m.estratos]], [38, 20, 20, 18, 18, 20, 20, 20]))
+                     + [(e.nombre, n(e.espesor), e) for e in m.estratos]], [34, 20, 20, 16, 16, 16, 18, 18, 18]))
     s += [_p("Comprobaciones, por metro de muro", _H2), _tabla_comprobaciones(r.comprobaciones)]
     s.append(KeepTogether([_p("Armado", _H2), _tabla(
         ["Posición", "Armado", "As (cm²/m)", "As necesaria (cm²/m)", "Notas"],

@@ -43,6 +43,9 @@ class Hipotesis(_Base):
     categoria: Optional[str] = None
     psi: Optional[tuple[float, float, float]] = None
     grupo: Optional[str] = Field(None, description="Las variables del mismo grupo son incompatibles entre sí")
+    origen: Optional[str] = Field(
+        None, description="Solo permanentes. Las de distinto origen se mayoran por separado (p. ej. un empuje de tierras y el peso "
+                          "que lo estabiliza). «peso» es el de la estructura, junto al peso propio y el relleno")
     q: float = Field(0.0, description="Carga uniforme sobre toda la losa (kPa), sin su peso propio")
     cargas: list[CargaApoyo] = Field(default_factory=list)
 
@@ -102,7 +105,7 @@ class Losa(_Base):
     hormigonada_in_situ: bool = True
     asiento_limite: float = Field(50.0, gt=0, description="mm")
     distorsion_limite: float = Field(500.0, gt=0, description="Denominador: 500 = 1/500")
-    wk_max: Literal[0.2, 0.3, 0.4] = 0.3
+    wk_max: Literal[0.1, 0.2, 0.3, 0.4] = Field(0.3, description="mm; 0,1 en ambientes XS3, XA2 y XA3 (Anejo español)")
     base_inferior: Optional[Armado] = Field(None, description="Malla corrida inferior; vacío = la elige el programa")
     base_superior: Optional[Armado] = None
     malla: Optional[float] = Field(None, gt=0, description="Tamaño de los elementos (m); vacío = automático")

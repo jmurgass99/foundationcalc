@@ -67,18 +67,21 @@ def test_alzado_a_mano():
     assert (f.Ed, f.Rd) == (pytest.approx(M, rel=1e-9), pytest.approx(MRd, rel=0.02))
     assert f.Rd <= MRd                                           # brazo limitado a 0,95·d
     assert (c.Ed, c.Rd) == (pytest.approx(V, rel=1e-9), pytest.approx(VRd, rel=1e-6))
-    # Fisuración: tensión en la combinación cuasipermanente (ψ2 = 0,6)
-    Mcp = Ka * 19 * 5 ** 3 / 6 + 0.6 * Ka * 10 * 5 ** 2 / 2
+    # Fisuración: tensión en la combinación cuasipermanente (ψ2 = 0,7)
+    Mcp = Ka * 19 * 5 ** 3 / 6 + 0.7 * Ka * 10 * 5 ** 2 / 2
     assert r["fisuracion_alzado"].Ed == pytest.approx(Mcp * 1e6 / (0.9 * d * As), rel=1e-9)
 
 
-def test_talon_a_mano():
-    """Talón con pesos × 1,0 sin sobrecarga encima: cargas menos reacción, integradas aparte."""
-    r = comprobar_muro(muro())
+@pytest.mark.parametrize("fav", [0.8, 1.0])
+def test_talon_a_mano(fav):
+    """Talón con pesos favorables y sin sobrecarga encima: cargas menos reacción, integradas aparte.
+    El 0,80 es del CTE DB SE, Tabla 4.1; el 1,00, de EN 1990."""
+    r = comprobar_muro(muro(coeficientes=CoeficientesMuro(gamma_G_fav_hormigon=fav)))
+    assert r["hundimiento"].Ed == comprobar_muro(muro())["hundimiento"].Ed          # el terreno no cambia
     H = 1.35 * 19 / 3 * 5.6 ** 2 / 2 + 1.5 * 10 / 3 * 5.6
     Mv = 1.35 * 19 / 3 * 5.6 ** 3 / 6 + 1.5 * 10 / 3 * 5.6 ** 2 / 2
     B, peor = 4.9, 0.0
-    for g in (1.0, 1.35):
+    for g in (fav, 1.35):
         for q in (0.0, 15.0):
             w = [(g * B * 0.6 * 25, B / 2), (g * 0.4 * 5 * 25, 1.45), (g * 1.2 * 0.4 * 20, 0.6), ((g * 95 + q) * 3.2, 3.3)]
             V = sum(p for p, _ in w)

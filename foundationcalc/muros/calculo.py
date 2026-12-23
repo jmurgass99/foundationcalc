@@ -8,6 +8,7 @@ Empujes, deslizamiento, hundimiento, vuelco y esfuerzos: ``CantileverWallDesigne
 from __future__ import annotations
 
 import math
+import operator
 from typing import Optional
 
 from ..codes.eurocode7 import DesignApproach, EC7PartialFactors, LimitState, NationalAnnex, PartialFactorSet
@@ -15,7 +16,8 @@ from ..core.material import Concrete
 from ..core.soil import SoilLayer
 from ..design.reinforcement import anchorage_length_ec2
 from ..design.retaining_wall import CantileverWallDesigner, CantileverWallGeometry, RetainingWallLoading
-from ..zapatas.calculo import DIAMETROS, PROF_INFLUENCIA, SEPARACIONES, _comp, _elastico_max, _n, _ratio, _sin
+from ..zapatas import fisura
+from ..zapatas.calculo import DIAMETROS, GAMMA_W, PROF_INFLUENCIA, SEPARACIONES, _comp, _n, _ratio, _sin, alfa_patilla, capa_profunda, origen_phi_base, phi_base, separacion_barras, texto_fisura
 from ..zapatas.modelo import Armado, Comprobacion, Estado, Estrato
 from .modelo import ArmadoMuro, Muro, ResultadoMuro
 from .terreno import FaltaDato, asientos, estabilidad_global
@@ -26,7 +28,7 @@ DIAM_REPARTO = 12.0                                  # mm que ocupan las barras 
 class _Disenador(CantileverWallDesigner):
     """El motor de empujes con los coeficientes editables del muro."""
 
-    def __init__(self, m: Muro, e: Estrato, drenado: bool):
+    def __init__(self, m: Muro, e: Estrato, drenado: bool, hormigon: bool = False):
         def capa(x: Estrato, phi: float) -> SoilLayer:
             return SoilLayer(name=x.nombre, thickness=x.espesor, friction_angle=phi, cohesion=x.c,
                              undrained_shear_strength=x.cu, unit_weight=x.gamma, saturated_unit_weight=x.gamma_sat)
@@ -41,7 +43,8 @@ class _Disenador(CantileverWallDesigner):
                 backfill_slope_deg=m.talud, drained_design=drenado, use_coulomb=False),
             Concrete(fck=m.fck, unit_weight=m.gamma_hormigon),
             design_approach=DesignApproach(m.enfoque), include_passive_in_front=m.pasivo and e is m.estratos[0] and drenado)
-        self.m = m
+        self.m, self.hormigon = m, hormigon
+        self.min_pressure_ratio = 0.25          # CTE DB SE-C 6.2.5(9)
         if m.talud_frontal:
             self.front_slope = (m.talud_frontal.angulo, m.talud_frontal.q)
 
@@ -51,7 +54,7 @@ class _Disenador(CantileverWallDesigner):
             a = PartialFactorSet(gamma_G_unfav=g.equ_G_dst, gamma_G_fav=g.equ_G_stb, gamma_Q_unfav=g.equ_Q_dst)
             s = PartialFactorSet(gamma_phi=1.25, gamma_c=1.25, gamma_cu=1.40)
         else:
-            a = PartialFactorSet(gamma_G_unfav=g.gamma_G, gamma_G_fav=g.gamma_G_fav, gamma_Q_unfav=g.gamma_Q)
+            a = PartialFactorSet(gamma_G_unfav=g.gamma_G, gamma_G_fav=g.gamma_G_fav_hormigon if self.hormigon else g.gamma_G_fav, gamma_Q_unfav=g.gamma_Q)
             s = PartialFactorSet()
         return EC7PartialFactors(design_approach=self.da, limit_state=limit_state, actions=a, soil=s,
                                  resistance=PartialFactorSet(gamma_Rv=g.gamma_Rv, gamma_Rh=g.gamma_Rh, gamma_Re=g.gamma_Re),
@@ -59,6 +62,41 @@ class _Disenador(CantileverWallDesigner):
 
 
 # ------------------------------------------------------------------- terreno
+def _profundos(m: Muro, casos: list) -> list[Comprobacion]:
+    """Estratos que empiezan bajo la zona de influencia, con la carga repartida 2:1 hasta su techo."""
+    datos = ("hundimiento_profundo", "Hundimiento de estratos profundos", "EN 1997-1 §6.5.2, zapata equivalente")
+    zw = 0.0 if m.agua_trasdos > 0 else m.freatico_bajo_base if m.freatico_bajo_base is not None else math.inf
+    s0 = max(m.estratos[0].gamma * m.D - GAMMA_W * m.agua_delante, 0.0)
+    xi, q0 = (m.talud_frontal.angulo, m.talud_frontal.q) if m.talud_frontal else (0.0, s0)
+    filas, sin, t, q = [], [], 0.0, q0
+    for e in m.estratos:
+        if t >= PROF_INFLUENCIA * m.B - 1e-9:
+            for a in casos:
+                b = m.B - 2 * abs(a.e_x)
+                if a.V_d <= 0 or b <= 0:
+                    continue
+                B = b + t
+                ds = max(a.V_d - s0 * b, 0.0) / B
+                if e.phi is None and e.cu is None:
+                    if ds >= 0.2 * q and e.nombre not in sin:
+                        sin.append(e.nombre)
+                    continue
+                for dren in (True, False):
+                    if (e.phi if dren else e.cu) is None:
+                        continue
+                    g = (e.gamma_sat or e.gamma) - GAMMA_W if dren and zw < t + B else e.gamma
+                    Ed, Rd = capa_profunda(ds, B, 1000.0 * B, B, a.H_d, e, dren, q, g, m.coeficientes.gamma_Rv, xi)
+                    filas.append((_ratio(Ed, Rd), Ed, Rd, m.enfoque, f"{e.nombre}, {'con' if dren else 'sin'} drenaje, a {_n(t)} m bajo la "
+                                  "base; reparto 2:1, tensiones netas"))
+        seco = min(max(zw - t, 0.0), e.espesor)
+        q += e.gamma * seco + ((e.gamma_sat - GAMMA_W) * (e.espesor - seco) if e.espesor > seco else 0.0)
+        t += e.espesor
+    c = _comp(*datos, filas, "kPa") if filas else None
+    if sin and m.q_Rk is None and not (c and c.estado is Estado.NO_CUMPLE):
+        return [_sin(*datos, f"Falta φ' o cu en: {', '.join(sin)}. Le llega más del 20 % de su tensión efectiva.")]
+    return [c] if c else []
+
+
 def _geotecnia(m: Muro) -> list[Comprobacion]:
     out: list[Comprobacion] = []
     base = m.estratos[0]
@@ -85,18 +123,25 @@ def _geotecnia(m: Muro) -> list[Comprobacion]:
                               f"{e.nombre}, {'con' if drenado else 'sin'} drenaje; B' = {_n(max(b, 0))} m"))
         techo += e.espesor
     llanos = [e.nombre for e in m.estratos if m.talud_frontal and e.phi is not None and e.phi <= m.talud_frontal.beta]
-    if llanos and not sin:
+    c = _comp(*datos, filas, "kPa") if filas else None
+    if llanos:
         out.append(_sin(*datos, f"φ' no supera la inclinación del talud de delante en: {', '.join(llanos)}. La fórmula no vale."))
-    elif not sin:
-        out.append(_comp(*datos, filas, "kPa"))
+    elif c and (c.estado is Estado.NO_CUMPLE or not sin):    # un estrato sin datos no tapa a otro que falla
+        out.append(c)
     elif m.q_Rk is None:
         out.append(_sin(*datos, f"Falta φ' o cu en: {', '.join(sin)}. Tampoco hay q_Rk."))
+    elif c:
+        c.detalle += f"; sin datos de {', '.join(sin)}, que queda cubierto por q_Rk"
+        out.append(c)
+    if not llanos:
+        out += _profundos(m, casos)
     if m.q_Rk is not None:
         gR, filas = m.coeficientes.gamma_Rv, []
-        for a in casos:
+        # Presión total: también sin descontar la subpresión
+        for a in casos + [d0._factored_actions(c[0], 0.0, c[2]) for c in d0._cases() if m.agua_trasdos > 0]:
             b = m.B - 2 * abs(a.e_x)
             q = a.V_d / b if b > 0 and a.V_d > 0 else math.inf
-            filas.append((q * gR / m.q_Rk, q, m.q_Rk / gR, "DA2", f"V/B' en ELU; q_Rk dividida por {_n(gR)}; B' = {_n(max(b, 0))} m"))
+            filas.append((q * gR / m.q_Rk, q, m.q_Rk / gR, "DA2", f"V/B' en ELU, presión total; q_Rk dividida por {_n(gR)}; B' = {_n(max(b, 0))} m"))
         out.append(_comp("q_Rk", "Hundimiento con q_Rk del estudio", "EN 1997-1 §6.5.2", filas, "kPa"))
 
     datos = ("deslizamiento", "Deslizamiento", "EN 1997-1 §6.5.3")
@@ -105,11 +150,12 @@ def _geotecnia(m: Muro) -> list[Comprobacion]:
         if (base.phi if drenado else base.cu) is None:
             continue
         # La cohesión efectiva no se cuenta (remoldeo bajo la base)
-        r = _Disenador(m, base.model_copy(update={"c": 0.0}), drenado)
+        r = _Disenador(m, base.model_copy(update={"c": 0.0, "phi": phi_base(base) if drenado else base.phi}), drenado)
         r.include_passive = m.pasivo and drenado
         r = r.check()
         filas.append((r.sliding_utilization, r.sliding_H_Ed, r.sliding_H_Rd, "",
-                      "con drenaje, δ = φ'; sin c'" + (", con pasivo" if m.pasivo else "") if drenado
+                      "con drenaje; sin c'" + (", con pasivo" if m.pasivo else "")
+                      + f"; δ = {_n(phi_base(base), 1)}°" + origen_phi_base(base) if drenado
                       else "sin drenaje, con el límite 0,4·Vd"))
     out.append(_comp(*datos, filas, "kN/m") if filas else _sin(*datos, f"Falta φ' o cu en «{base.nombre}»."))
     return out
@@ -203,10 +249,12 @@ class _Banda:
         return max(0.18 / self.m.coeficientes.gamma_c * k * (100 * rho * self.m.fck) ** (1 / 3),
                    0.035 * k ** 1.5 * math.sqrt(self.m.fck)) * d * 1e3
 
-    def fisuracion(self, a: Armado, As: float) -> tuple[float, float]:
-        sigma = self.M_cp * 1e3 / (0.9 * self.d(a.diametro) * As)
-        dm, sm = _elastico_max(sigma, self.m.wk_max)
-        return min(_ratio(a.diametro, dm), _ratio(a.separacion, sm)), sigma
+    def fisuracion(self, a: Armado, As: float) -> tuple[float, float, float]:
+        """(tensión del acero, tensión máxima admisible en MPa, abertura en mm)."""
+        d = self.d(a.diametro)
+        sigma = self.M_cp * 1e3 / (0.9 * d * As)
+        w = fisura.seccion(a.diametro, a.separacion, As, self.h, d, self.m.fck)
+        return sigma, w.sigma_max(self.m.wk_max), w.abertura(sigma)
 
     def anclaje(self, a: Armado, As: float, recta: float, patilla: float, adherencia: bool) -> tuple[float, float, float, bool]:
         """(aprovechamiento, necesaria, disponible, con patilla) en mm, con la tensión real de la barra."""
@@ -216,7 +264,8 @@ class _Banda:
         lbd = anchorage_length_ec2(a.diametro, self.m.fck, self.m.fyk, nec, As, good_bond=adherencia)[1]
         if lbd <= recta:
             return lbd / recta, lbd, recta, False
-        lbd = anchorage_length_ec2(a.diametro, self.m.fck, self.m.fyk, nec, As, True, adherencia)[1]
+        lbd = anchorage_length_ec2(a.diametro, self.m.fck, self.m.fyk, nec, As,
+                                   alfa_patilla(a.diametro, a.separacion - a.diametro, self.rec) < 1, adherencia)[1]
         return lbd / (recta + patilla), lbd, recta + patilla, True
 
     def elegir(self, ancla: tuple[float, float, bool]) -> Armado:
@@ -228,7 +277,7 @@ class _Banda:
             for s in SEPARACIONES:
                 As = math.pi * phi ** 2 / 4 * 1000 / s
                 a = Armado(diametro=phi, separacion=s)
-                if (nec <= As < valor - 1e-6 and self.V <= self.VRd(As, d) and self.fisuracion(a, As)[0] <= 1
+                if (nec <= As < valor - 1e-6 and self.V <= self.VRd(As, d) and operator.le(*self.fisuracion(a, As)[:2])
                         and self.anclaje(a, As, *ancla)[0] <= 1):
                     mejor, valor = a, As
         return mejor or Armado(diametro=DIAMETROS[-1], separacion=SEPARACIONES[-1])
@@ -245,7 +294,7 @@ def _reparto(posicion: str, As: float, nota: str) -> ArmadoMuro:
 
 def _hormigon(m: Muro) -> tuple[list[Comprobacion], list[ArmadoMuro]]:
     norma = "EN 1992-1-1"
-    d = _Disenador(m, m.estratos[0], True)
+    d = _Disenador(m, m.estratos[0], True, hormigon=True)
     casos = [(c, d._factored_actions(*c)) for c in d._cases()]
     cp = [(q, d._factored_actions(None, None, q, factors=(1.0, m.psi2)))
           for q in ((False, True) if m.sobrecarga > 0 else (False,))]
@@ -306,9 +355,11 @@ def _hormigon(m: Muro) -> tuple[list[Comprobacion], list[ArmadoMuro]]:
                           [(minimo / As, minimo / 100, As / 100, "", "Ed = mínima, Rd = dispuesta")], "cm²/m"))
         comp.append(_comp(f"cortante_{k}", f"Cortante: {nombre}", f"{norma} §6.2.2",
                           [(b.V / VRd, b.V, VRd, "", f"sin cercos; {donde}")], "kN/m"))
-        uf, sigma = b.fisuracion(a, As)
-        comp.append(_comp(f"fisuracion_{k}", f"Fisuración: {nombre}", f"{norma} §7.3.3",
-                          [(uf, sigma, math.inf, "ELS cuasipermanente", f"wk = {_n(m.wk_max, 1)} mm; Ed = σs")], "MPa"))
+        if dado:
+            comp.append(separacion_barras(f"separacion_{k}", f"Separación de barras: {nombre}", [(a.diametro, a.separacion)], b.h))
+        sigma, lim, wk = b.fisuracion(a, As)
+        comp.append(_comp(f"fisuracion_{k}", f"Fisuración: {nombre}", f"{norma} §7.3.4",
+                          [(sigma / lim, sigma, lim, "ELS cuasipermanente", texto_fisura(wk, m.wk_max))], "MPa"))
         comp.append(_comp(f"anclaje_{k}", f"Anclaje: {nombre}", f"{norma} §8.4",
                           [(u, l_nec, l_disp, "", "con patilla" if patilla else "prolongación recta")], "mm"))
     Ac = m.e_base * 1e6
@@ -332,6 +383,13 @@ def comprobar_muro(m: Muro) -> ResultadoMuro:
         avisos.append("Trasdós drenado: el cálculo solo vale si el drenaje se proyecta y se mantiene.")
     if any(e.cu is not None for e in m.estratos):
         avisos.append("Hay suelo con cu: el asiento por consolidación no está incluido.")
+    fondo = sum(e.espesor for e in m.estratos)
+    if fondo < PROF_INFLUENCIA * m.B - 1e-9:
+        avisos.append(f"El terreno definido llega a {_n(fondo, 1)} m bajo la base y la zona de influencia a {_n(PROF_INFLUENCIA * m.B, 1)} m: "
+                      f"se ha prolongado «{m.estratos[-1].nombre}» sin que haya reconocimiento a esa profundidad.")
+    if m.relleno.c > 0:
+        avisos.append("La cohesión del relleno reduce el empuje, con grieta de tracción seca. Si la grieta puede llenarse de agua, "
+                      "o el relleno se remueve al ponerlo, quítala.")
     if any(e.c > 0 for e in [m.relleno, *m.estratos]):
         avisos.append("Se cuenta cohesión efectiva en empuje, hundimiento o estabilidad global; no en deslizamiento.")
     return ResultadoMuro(muro=m, comprobaciones=_geotecnia(m) + [glob] + _asiento(m) + c_h, armados=armados,

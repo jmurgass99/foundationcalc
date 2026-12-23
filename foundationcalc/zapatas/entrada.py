@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from .calculo import comprobar, dimensionar
 from .modelo import Accion, CombinacionDirecta, Resultado, Zapata
 
-COLUMNAS = ("pilar", "nombre", "tipo", "categoria", "grupo", "N", "Mx", "My", "Vx", "Vy")
+COLUMNAS = ("pilar", "nombre", "tipo", "categoria", "origen", "grupo", "N", "Mx", "My", "Vx", "Vy")
 OPCIONALES = ("pilar_x", "pilar_y")
 _TIPOS_COMB = {"elu": "ELU", "equ": "EQU", "els-car": "ELS-car", "els-cp": "ELS-cp"}
 
@@ -73,6 +73,7 @@ def leer_csv(texto: str) -> dict[str, dict]:
                 p["combinaciones"].append(CombinacionDirecta(nombre=nombre, tipo=_TIPOS_COMB[tipo.lower()], **v))
             elif tipo.upper() in ("G", "Q"):
                 p["acciones"].append(Accion(nombre=nombre, tipo=tipo.upper(), categoria=(f.get("categoria") or "").strip() or None,
+                                            origen=(f.get("origen") or "").strip() or None,
                                             grupo=(f.get("grupo") or "").strip() or None, **v))
             else:
                 raise ValueError(f"tipo «{tipo}» no válido: usa G, Q, ELU, EQU, ELS-car o ELS-cp. El sismo no entra aquí; "

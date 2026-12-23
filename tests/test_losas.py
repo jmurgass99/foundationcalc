@@ -197,17 +197,6 @@ def test_el_armado_cubre_la_necesidad_en_toda_la_losa(base):
     assert base["flexion_inf_x"].aprovechamiento <= 1
 
 
-def test_limite_de_fisuracion_coherente_con_las_tablas():
-    from foundationcalc.zapatas.calculo import _elastico_max
-    sec = lc._Seccion(losa())
-    for phi, s in ((16, 250), (12, 100), (20, 150), (25, 200)):
-        lim = sec.sigma_lim(phi, s)
-        dm, sm = _elastico_max(lim - 0.1, 0.3)
-        assert phi <= dm + 1e-6 or s <= sm + 1e-6
-        dm, sm = _elastico_max(lim + 1, 0.3)
-        assert phi > dm and s > sm
-
-
 def test_flotacion():
     kw = dict(D=5.0, nivel_freatico=1.0)
     r = comprobar_losa(losa(**kw))

@@ -54,7 +54,7 @@ def _datos(b: Muro, v: int) -> dict:
     est = est.astype({k: float for k in _COLS_EST[1:]})
     numero = st.column_config.NumberColumn
     filas = _filas(st.data_editor(est, num_rows="dynamic", width="stretch", key=f"muro_est{v}", column_config={
-        "gamma": numero("γ"), "gamma_sat": numero("γ sat"), "phi": numero("φ'"), "c": numero("c'"),
+        "gamma": numero("γ"), "gamma_sat": numero("γ sat"), "phi": numero("φ'"), "phi_cv": numero("φ'cv", help="De estado crítico, para el deslizamiento. Vacío = 3/4·φ'"), "c": numero("c'"),
         "espesor": numero("espesor (m)"), "E": numero("E (MPa)")}))
     if filas:
         d["relleno"], d["estratos"] = filas[0], filas[1:]
@@ -66,7 +66,7 @@ def _datos(b: Muro, v: int) -> dict:
         num(c[2], "Recubrimiento del alzado (mm)", "recubrimiento", 5.0)
         num(c[3], "Recubrimiento de la zapata (mm)", "recubrimiento_zapata", 5.0, help="70 mm si se hormigona contra el terreno")
         c = st.columns(4)
-        d["wk_max"] = c[0].selectbox("Fisura wk (mm)", [0.2, 0.3, 0.4], [0.2, 0.3, 0.4].index(b.wk_max), key=f"muro_wk{v}")
+        d["wk_max"] = c[0].selectbox("Fisura wk (mm)", [0.1, 0.2, 0.3, 0.4], [0.1, 0.2, 0.3, 0.4].index(b.wk_max), key=f"muro_wk{v}")
         num(c[1], "ψ2 de la sobrecarga", "psi2", 0.1)
         num(c[2], "Asiento límite (mm)", "asiento_limite", 5.0)
         d["relleno_nuevo"] = c[3].checkbox("El relleno eleva el terreno original", b.relleno_nuevo, key=f"muro_nuevo{v}",
@@ -74,7 +74,7 @@ def _datos(b: Muro, v: int) -> dict:
         opciones = {"DA2": "DA-2, coeficientes en las acciones", "DA2*": "DA-2*, coeficientes en los efectos"}
         d["enfoque"] = st.selectbox("Hundimiento", list(opciones), list(opciones).index(b.enfoque), format_func=opciones.get,
                                     key=f"muro_enfoque{v}", help="El Anejo español no dice cuál usar. DA-2 es más conservador.")
-        etiquetas = {"gamma_G": "γG", "gamma_G_fav": "γG favorable", "gamma_Q": "γQ", "gamma_Rv": "γR;v hundimiento",
+        etiquetas = {"gamma_G": "γG", "gamma_G_fav": "γG favorable, terreno", "gamma_G_fav_hormigon": "γG favorable, hormigón", "gamma_Q": "γQ", "gamma_Rv": "γR;v hundimiento",
                      "gamma_Rh": "γR;h deslizamiento", "gamma_Re": "γR;e pasivo", "gamma_M_global": "γM estabilidad global",
                      "gamma_Q_global": "γQ estabilidad global", "equ_G_dst": "EQU γG,dst", "equ_G_stb": "EQU γG,stb",
                      "equ_Q_dst": "EQU γQ,dst", "gamma_c": "γc", "gamma_s": "γs", "alpha_cc": "αcc"}

@@ -8,6 +8,8 @@ from typing import Iterator, NamedTuple
 from .modelo import Accion, Zapata
 
 COMPONENTES = ("N", "Mx", "My", "Vx", "Vy")
+PESO = "peso"
+ORIGENES_MAX = 6
 
 
 class Comb(NamedTuple):
@@ -51,25 +53,56 @@ def _unicas(combs: list[Comb]) -> list[Comb]:
     return list(vistas.values())
 
 
+def origenes(permanentes: list, vertical=None, comprime=lambda a: a.N > 0) -> list[str]:
+    """Origen de cada permanente. ``PESO`` es el de la estructura, el mismo del peso propio y del relleno.
+
+    EN 1990, Tabla A1.2(B), nota 3: un coeficiente común solo vale para acciones del mismo origen. Si no se declara, va
+    con el peso la que solo comprime en vertical, o la única permanente si comprime; las demás se toman independientes.
+    """
+    def solo_peso(a) -> bool:
+        return a.N >= 0 and not any(abs(getattr(a, k)) > 1e-9 for k in COMPONENTES[1:])
+
+    vertical = vertical or solo_peso
+    unica = len(permanentes) == 1 and comprime(permanentes[0])
+    return [(a.origen or "").strip().lower() or (PESO if unica or vertical(a) else f"sin declarar: {a.nombre}") for a in permanentes]
+
+
+def reparto_permanentes(orig: list[str], mayor: float, menor: float) -> Iterator[tuple[list[float], float]]:
+    """(coeficiente de cada permanente, coeficiente del peso propio) con cada origen mayorado o no por separado."""
+    distintos = [PESO, *dict.fromkeys(o for o in orig if o != PESO)]
+    if len(distintos) > ORIGENES_MAX:
+        raise ValueError(f"hay {len(distintos)} orígenes distintos de cargas permanentes: agrúpalos con el campo «origen» "
+                         f"(«{PESO}» para las que nacen del peso de la estructura)")
+    for fs in product((mayor, menor), repeat=len(distintos)):
+        f = dict(zip(distintos, fs))
+        yield [f[o] for o in orig], f[PESO]
+
+
 def generar(z: Zapata) -> dict[str, list[Comb]]:
-    """Devuelve las combinaciones ELU, ELS-car y ELS-cp. El vuelco (EQU) se combina aparte, borde a borde."""
+    """Devuelve las combinaciones ELU (terreno), ELU-hormigon, ELS-car y ELS-cp. El vuelco (EQU) se combina aparte, borde a borde.
+
+    Las dos de ELU solo cambian en el coeficiente de lo permanente favorable: ver ``Coeficientes.gamma_G_fav_hormigon``.
+    """
     g = z.coeficientes
-    out: dict[str, list[Comb]] = {"ELU": [], "ELS-car": [], "ELS-cp": []}
+    out: dict[str, list[Comb]] = {"ELU": [], "ELU-hormigon": [], "ELS-car": [], "ELS-cp": []}
     if z.combinaciones:
         for c in z.combinaciones:
             v = [getattr(c, k) for k in COMPONENTES]
             if c.tipo == "ELU":
                 # Del programa de estructuras no se sabe si G entra como favorable: el peso se prueba con los dos.
-                out["ELU"] += [Comb(c.nombre + f" + {_num(f)}·PP", *v, f) for f in (g.gamma_G, g.gamma_G_fav)]
+                for k, fav in (("ELU", g.gamma_G_fav), ("ELU-hormigon", g.gamma_G_fav_hormigon)):
+                    out[k] += [Comb(c.nombre + f" + {_num(f)}·PP", *v, f) for f in (g.gamma_G, fav)]
             elif c.tipo != "EQU":
                 out[c.tipo].append(Comb(c.nombre, *v, 1.0))
         return out
     G = [a for a in z.acciones if a.tipo == "G"]
     Q = [a for a in z.acciones if a.tipo == "Q"]
+    orig = origenes(G)
     for sel in selecciones(Q):
-        for f in (g.gamma_G, g.gamma_G_fav):       # origen único: todas las permanentes con el mismo coeficiente
-            out["ELU"].append(_sumar(
-                [(f, a) for a in G] + [(g.gamma_Q * (1.0 if dom else a.psis[0]), a) for a, dom in sel], f))
+        variables = [(g.gamma_Q * (1.0 if dom else a.psis[0]), a) for a, dom in sel]
+        for k, fav in (("ELU", g.gamma_G_fav), ("ELU-hormigon", g.gamma_G_fav_hormigon)):
+            for fs, f_peso in reparto_permanentes(orig, g.gamma_G, fav):
+                out[k].append(_sumar(list(zip(fs, G)) + variables, f_peso))
         out["ELS-car"].append(_sumar([(1.0, a) for a in G] + [(1.0 if dom else a.psis[0], a) for a, dom in sel], 1.0))
         out["ELS-cp"].append(_sumar([(1.0, a) for a in G] + [(a.psis[2], a) for a, _ in sel], 1.0))
     return {k: _unicas(v) for k, v in out.items()}

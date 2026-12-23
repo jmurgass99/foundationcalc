@@ -148,7 +148,7 @@ def test_deslizamiento_y_excentricidad_a_mano():
     z = zapata(acciones=[Accion(nombre="G", tipo="G", N=400), Accion(nombre="W", tipo="Q", categoria="viento", Vx=100)])
     r = comprobar(z)
     V = 400 + 153.408
-    assert r["deslizamiento"].Rd == pytest.approx(V * math.tan(math.radians(32)) / 1.1)
+    assert r["deslizamiento"].Rd == pytest.approx(V * math.tan(math.radians(24)) / 1.1)        # 3/4·φ'
     assert r["deslizamiento"].Ed == pytest.approx(150)
     assert r["excentricidad"].Ed == pytest.approx(150 * 0.6 / V)
 

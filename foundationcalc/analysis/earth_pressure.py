@@ -150,7 +150,8 @@ def active_thrust(
 ) -> EarthPressureResult:
     """Total horizontal active thrust P_a per metre run on a wall of height H.
 
-    P_a = (1/2) · K_a · γ · H² + K_a · q · H − 2·c'·√K_a · H
+    P_a = (1/2) · K_a · γ · (H − z_c)² + K_a · q · H, with z_c the dry tension crack 2·c'/(γ·√K_a):
+    the soil does not pull on the wall. The surcharge is not used to close the crack.
     """
     Ka = (
         Ka_coulomb(phi_deg, delta_deg, beta_deg, alpha_deg)
@@ -158,13 +159,13 @@ def active_thrust(
         else Ka_rankine(phi_deg)
     )
 
-    P_earth = 0.5 * Ka * gamma * H ** 2
+    H_ef = max(H - tension_crack_depth(c_prime, gamma, Ka), 0.0)
+    P_earth = 0.5 * Ka * gamma * H_ef ** 2
     P_surcharge = Ka * surcharge_q * H
-    P_cohesion = -2.0 * c_prime * math.sqrt(max(Ka, 1e-12)) * H
-    P = P_earth + P_surcharge + max(P_cohesion, -P_earth)
+    P = P_earth + P_surcharge
 
-    # Lever arm to toe — earth triangular at H/3, surcharge rectangular at H/2
-    M_earth = P_earth * H / 3.0
+    # Lever arm to toe — earth triangular at H_ef/3, surcharge rectangular at H/2
+    M_earth = P_earth * H_ef / 3.0
     M_surcharge = P_surcharge * H / 2.0
     M_total = M_earth + M_surcharge
     z = M_total / P if P > 0 else 0.0

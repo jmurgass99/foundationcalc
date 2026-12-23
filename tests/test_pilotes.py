@@ -196,7 +196,7 @@ def test_tope_estructural_del_anejo():
     r = comprobar_pilotaje(pil())
     assert r["tope"].Rd == pytest.approx(4000 * math.pi * 0.09)
     # G + 0,3·Q + encepado; pilote más cargado por el momento de G
-    W = 25 * 2.9 ** 2 * 1.3
+    W = 25 * 2.9 ** 2 * 1.3 + 18 * 0.2 * (2.9 ** 2 - 0.36)
     exceso = t.pesos_pilote(pil())[0]
     assert r["tope"].Ed == pytest.approx((2400 + 270 + W) / 4 + 80 / 3.6 + exceso, rel=1e-6)
 
@@ -211,7 +211,7 @@ def test_tirante_del_encepado_a_mano():
 def test_reparto_y_arranque():
     r = comprobar_pilotaje(pil(acciones=[dict(nombre="G", tipo="G", N=300),
                                          dict(nombre="V", tipo="Q", categoria="viento", My=1500)]))
-    W = 25 * 2.9 ** 2 * 1.3
+    W = 25 * 2.9 ** 2 * 1.3 + 18 * 0.2 * (2.9 ** 2 - 0.36)
     assert r["arranque"].Ed == pytest.approx(1.5 * 1500 / 3.6 - (300 + W) / 4, rel=1e-6)
     assert r["encepado"].estado.value == "NO COMPROBADO"
     assert r.estado != "CUMPLE"

@@ -97,14 +97,30 @@ class Seccion:
 
 
 def estabilidad_global(m: Muro) -> tuple[CirculoCritico, str]:
-    """Círculo pésimo (DA-3) y situación en que se da. Los círculos pasan bajo toda la zapata.
+    """Círculo pésimo (DA-3) y situación en que se da: bajo toda la zapata o, con talud delante, también en el propio talud.
 
     F ya es resistencia de cálculo entre efecto de cálculo: cumple con F ≥ 1.
     """
-    s = Seccion(m)
-    alto = s.y_cor
+    s, t = Seccion(m), m.talud_frontal
+    if t and t.altura is None:
+        raise FaltaDato("Falta la altura del talud de delante.")
+    alto, xB = s.y_cor, m.B
+
+    def bajo_zapata(X, Y):
+        return np.maximum(np.hypot(X, Y), np.hypot(X - xB, Y)) + 1e-6
+
+    # (rango de centros en x, en y, radio mínimo, hondura, punto que queda dentro)
+    zonas = [((-1.5 * alto, xB + 0.5 * alto), (m.D + 0.05 * alto, 4.0 * alto), bajo_zapata, 1.5 * alto + xB, xB / 2)]
+    if t:
+        largo, E = t.altura / math.tan(math.radians(t.beta)), alto + t.altura
+        cerca = min(t.berma, 3 * E)
+        zonas.append(((-cerca - largo - 0.5 * E, xB + 0.5 * E), (m.D + 0.05 * alto, 4.0 * E), bajo_zapata, 1.5 * E + xB, xB / 2))
+        for x0, y0, a in ((-t.berma - largo / 2, m.D - t.altura / 2, max(t.altura, largo / 2)),
+                          (-t.berma - 0.1 * largo, m.D - 0.1 * t.altura, 0.4 * (E + xB))):
+            zonas.append(((x0 - 1.5 * a, x0 + a), (y0 + 0.02 * a, y0 + 4.0 * a),
+                          lambda X, Y, x0=x0, y0=y0: np.hypot(X - x0, Y - y0) + 1e-6, 1.5 * a, x0))
     # Un estrato sin φ' ni cu solo impide el cálculo si algún círculo puede alcanzarlo
-    hondura = 1.5 * alto + m.B
+    hondura = max(zona[3] for zona in zonas)
     for e, _, techo in _limites(m):
         if techo > -(hondura + 1) and e.phi is None and e.cu is None:
             raise FaltaDato(f"Falta φ' o cu en «{e.nombre}».")
@@ -112,12 +128,12 @@ def estabilidad_global(m: Muro) -> tuple[CirculoCritico, str]:
     situaciones = [False] + ([True] if any(e.cu is not None for e in m.estratos) else [])
     for sin_drenaje in situaciones:
         for q in sorted({0.0, m.sobrecarga * m.coeficientes.gamma_Q_global}):
-            r = circulo_critico(
-                (-1.5 * alto, m.B + 0.5 * alto), (m.D + 0.05 * alto, 4.0 * alto),
-                lambda X, Y: np.maximum(np.hypot(X, Y), np.hypot(X - m.B, Y)) + 1e-6, hondura, m.B / 2,
-                s.superficie, lambda x, y: s.peso(x, y, q), lambda x, y: s.resistencia(x, y, sin_drenaje), s.presion)
-            if r is not None and (mejor is None or r.F < mejor[0].F):
-                mejor = (r, ("sin drenaje" if sin_drenaje else "con drenaje") + (", con sobrecarga" if q else ""))
+            for i, (cx, cy, rmin, hondo, x0) in enumerate(zonas):
+                r = circulo_critico(cx, cy, rmin, hondo, x0, s.superficie, lambda x, y: s.peso(x, y, q),
+                                    lambda x, y: s.resistencia(x, y, sin_drenaje), s.presion)
+                if r is not None and (mejor is None or r.F < mejor[0].F):
+                    mejor = (r, ("sin drenaje" if sin_drenaje else "con drenaje") + (", con sobrecarga" if q else "")
+                             + ("" if i < 2 else ", rotura del talud"))
     if mejor is None:
         raise FaltaDato("No se ha encontrado ningún círculo de rotura válido.")
     return mejor

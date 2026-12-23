@@ -353,8 +353,13 @@ class CantileverWallDesigner:
         """Design friction angle: tan φ_d = tan φ_k/γ_φ (EN 1997-1 §2.4.6.2), degrees."""
         return math.degrees(math.atan(math.tan(math.radians(self.load.backfill.friction_angle)) / gamma_phi))
 
-    def _earth_resultant(self, K: float, height: float, water: float) -> Tuple[float, float]:
-        """(P, M about the foot) of K·σ'v over ``height`` with water up to ``water``.
+    # Least earth pressure, as a fraction of the effective vertical stress
+    min_pressure_ratio: float = 0.0
+
+    def _earth_resultant(self, K: float, height: float, water: float, c: float = 0.0) -> Tuple[float, float]:
+        """(P, M about the foot) of K·σ'v − 2c√K over ``height`` with water up to ``water``.
+
+        Tension is not transmitted: above the depth of the tension crack the pressure is zero.
 
         Below the water level γ' = γ_sat − γ_w; if γ_sat is unknown the full γ
         is kept, which overestimates the thrust.
@@ -363,6 +368,23 @@ class CantileverWallDesigner:
         hw = min(water, height)
         dry = height - hw
         g_sub = soil.effective_unit_weight(below_water=True, gamma_w=self.load.gamma_w)
+        k_min = self.min_pressure_ratio
+        if c > 0:
+            # max(K·σ' − 2c√K, k_min·σ') = k_min·σ' + max((K − k_min)·σ' − 2c√K, 0)
+            less = 2.0 * c * math.sqrt(max(K, 1e-12))
+            P, M = self._earth_resultant(0.0, height, water)
+            sv, foot, K = 0.0, height, max(K - k_min, 0.0)   # σ'v at the top of the segment; its height above the foot
+            for g, h in ((soil.unit_weight, dry), (g_sub, hw)):
+                p0, p1 = K * sv - less, K * (sv + g * h) - less
+                sv, foot = sv + g * h, foot - h
+                if p1 <= 0:
+                    continue
+                y = h if p0 >= 0 else h * p1 / (p1 - p0)   # loaded height
+                p0 = max(p0, 0.0)
+                P += (p0 + p1) / 2 * y
+                M += (p0 + p1) / 2 * y * foot + p0 * y ** 2 / 2 + (p1 - p0) * y ** 2 / 6
+            return P, M
+        K = max(K, k_min)
         top = K * soil.unit_weight * dry                 # σ'h at the water level
         P1, P2, P3 = 0.5 * top * dry, top * hw, 0.5 * K * g_sub * hw ** 2
         return P1 + P2 + P3, P1 * (hw + dry / 3.0) + P2 * hw / 2.0 + P3 * hw / 3.0
@@ -391,15 +413,13 @@ class CantileverWallDesigner:
             incl = math.radians(delta)          # δ_w from the back-face normal
             vertical = 1.0 if self.geo.heel == 0 else 0.0
 
-        P0, M0 = self._earth_resultant(K, H_v, self.load.water_height)
-        P_coh = -2.0 * c * math.sqrt(max(K, 1e-12)) * H_v
-        P_earth = P0 + max(P_coh, -P0)
+        P_earth, M_earth = self._earth_resultant(K, H_v, self.load.water_height, c)
         P_surch = K * self.load.surcharge_q * H_v
         return {
             "K": K,
             "P_h_earth": P_earth * math.cos(incl),
             "P_v_earth": vertical * P_earth * math.sin(incl),
-            "z_earth": M0 / P0 if P0 > 0 else 0.0,
+            "z_earth": M_earth / P_earth if P_earth > 0 else 0.0,
             "P_h_surch": P_surch * math.cos(incl),
             "P_v_surch": vertical * P_surch * math.sin(incl),
             "z_surch": H_v / 2.0,

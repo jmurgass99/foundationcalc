@@ -1,0 +1,183 @@
+"""Estabilidad global de una zapata o losa junto a un terreno descendente (EN 1997-1 §6.5.1 y §11.5.1, DA-3).
+
+Bishop simplificado en deformación plana. La cimentación entra como carga en su plano de apoyo: la vertical
+repartida en el ancho eficaz, arrimado al borde que marca la excentricidad, y la horizontal en ese mismo plano.
+Se buscan los círculos que pasan bajo la cimentación y los del talud solo. Origen: borde de la cimentación más
+próximo al talud, en la superficie; el talud baja hacia x negativas.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import NamedTuple
+
+import numpy as np
+
+from ..analysis.global_stability import CirculoCritico, circulo_critico
+from .combinaciones import Comb, _sumar, _unicas, selecciones
+from .modelo import Zapata
+
+GAMMA_W = 9.81
+LADOS = {"+x": ("x", 1), "-x": ("x", -1), "+y": ("y", 1), "-y": ("y", -1)}
+
+
+class FaltaDato(ValueError):
+    """La comprobación no se puede hacer con los datos dados."""
+
+
+class Carga(NamedTuple):
+    """Carga de cálculo por metro de talud, en el plano de apoyo."""
+
+    p: float        # kPa entre x0 y x1
+    x0: float
+    x1: float
+    H: float        # kN/m, positiva hacia el talud
+
+
+def combinaciones_global(z: Zapata) -> list[Comb]:
+    """DA-3 con los coeficientes A2: γG = 1,00 y γQ de estabilidad global (EN 1997-1 §2.4.7.3.4.4, nota 2).
+
+    Las combinaciones importadas no separan G y Q: se usan las de ELU tal como vienen, que mayoran más.
+    """
+    if z.combinaciones:
+        return [Comb(c.nombre, c.N, c.Mx, c.My, c.Vx, c.Vy, 1.0) for c in z.combinaciones if c.tipo == "ELU"]
+    G = [(1.0, a) for a in z.acciones if a.tipo == "G"]
+    gQ = z.coeficientes.gamma_Q_global
+    return _unicas([_sumar(G + [(gQ * (1.0 if dom else a.psis[0]), a) for a, dom in sel], 1.0)
+                    for sel in selecciones([a for a in z.acciones if a.tipo == "Q"])])
+
+
+def carga(z: Zapata, c: Comb, lado: str, peso: float) -> Carga:
+    """Resultante sobre el ancho eficaz en el plano perpendicular al talud."""
+    eje, s = LADOS[lado]
+    V = c.N + c.g_peso * peso
+    if V <= 0:
+        return Carga(0.0, 0.0, 0.0, 0.0)
+    ex, ey = (c.My + c.Vx * z.h) / V, (c.Mx + c.Vy * z.h) / V
+    e, b, H, et, lt = (ex, z.Lx, c.Vx, ey, z.Ly) if eje == "x" else (ey, z.Ly, c.Vy, ex, z.Lx)
+    ancho, largo = b - 2 * abs(e), lt - 2 * abs(et)
+    if ancho <= 0 or largo <= 0:
+        raise FaltaDato(f"La resultante de «{c.nombre}» cae fuera de la cimentación.")
+    x0 = 0.0 if e * s > 0 else b - ancho
+    return Carga(V / (ancho * largo), x0, x0 + ancho, s * H / largo)
+
+
+class Seccion:
+    def __init__(self, z: Zapata, lado: str):
+        self.z, self.t = z, z.talud_frontal
+        self.b = z.Lx if LADOS[lado][0] == "x" else z.Ly
+        self.tan = math.tan(math.radians(self.t.beta))
+        self.limites, techo = [], 0.0
+        for i, e in enumerate(z.estratos):
+            base = -1e6 if i == len(z.estratos) - 1 else techo - e.espesor
+            self.limites.append((e, base, techo))
+            techo = base
+
+    def superficie(self, x):
+        return -np.minimum(np.maximum(-x - self.t.berma, 0.0) * self.tan, self.t.altura)
+
+    def agua(self, x):
+        """Nivel freático horizontal, cortado por el talud."""
+        zw = self.z.nivel_freatico
+        return np.minimum(-1e6 if zw is None else -zw, self.superficie(x))
+
+    def presion(self, x, y):
+        return GAMMA_W * np.maximum(self.agua(x) - y, 0.0)
+
+    def _planta(self, x):
+        return (x >= 0) & (x <= self.b)
+
+    def peso(self, x, y, q: Carga):
+        """Peso total del terreno sobre (x, y), kPa. En la planta de la cimentación, solo el de debajo, más la carga."""
+        techo, yw = np.where(self._planta(x), -self.z.D, self.superficie(x)), self.agua(x)
+        W = np.where((x >= q.x0) & (x <= q.x1) & (y <= -self.z.D), q.p, 0.0)
+        for e, lo, hi in self.limites:
+            a, b = np.maximum(y, lo), np.minimum(techo, hi)
+            alto = np.maximum(b - a, 0.0)
+            mojado = np.clip(np.minimum(b, yw) - a, 0.0, alto)
+            W = W + e.gamma * (alto - mojado) + (e.gamma_sat or e.gamma) * mojado
+        return W
+
+    def resistencia(self, x, y, sin_drenaje: bool):
+        """(c, tan φ) de cálculo. Nula en el hueco de la cimentación: no se cuenta con el hormigón ni con el relleno."""
+        g = self.z.coeficientes.gamma_M_global
+        c, t = np.zeros_like(y), np.zeros_like(y)
+        for e, lo, hi in self.limites:
+            zona = (y >= lo) & ((y < hi) | (hi == 0.0))
+            corto = e.cu is not None and (sin_drenaje or e.phi is None)
+            if not corto and e.phi is None:
+                c, t = np.where(zona, np.nan, c), np.where(zona, np.nan, t)
+                continue
+            c = np.where(zona, (e.cu if corto else e.c) / g, c)
+            t = np.where(zona, 0.0 if corto else math.tan(math.radians(e.phi)) / g, t)
+        hueco = self._planta(x) & (y > -self.z.D)
+        return np.where(hueco, 0.0, c), np.where(hueco, 0.0, t)
+
+
+def buscar(s: Seccion, q: Carga, sin_drenaje: bool, rigida: bool = True, **kw) -> CirculoCritico | None:
+    """Círculo pésimo entre los que pasan bajo la cimentación y los que solo afectan al talud.
+
+    ``rigida``: el círculo abarca toda la carga o ninguna. Una presión uniforme cortada por el borde rompería el terreno
+    sin cohesión de forma ficticia. En una losa, que es flexible, se admiten también los que abarcan solo una parte.
+    """
+    z, t = s.z, s.t
+    largo = t.altura / s.tan                                    # proyección horizontal del talud
+    escala = t.altura + z.D + s.b
+    cerca = escala + min(t.berma, 2 * escala)
+    # Puntos que el círculo ha de contener: centro y borde de la cimentación, y centro del talud
+    zonas = [(s.b / 2, -z.D, cerca), (0.0, -z.D, cerca), (0.0, -z.D, 0.35 * cerca)] if q.p else []
+    zonas += [(-t.berma - largo / 2, -t.altura / 2, max(t.altura, largo / 2)), (-t.berma - 0.1 * largo, -0.1 * t.altura, 0.4 * escala)]
+    mejor = None
+
+    def horizontal(xc, yc, R, xl, xr):
+        """Momento de H respecto al centro, entre R; solo la parte de la carga que queda sobre el círculo."""
+        cuerda = np.sqrt(np.maximum(R ** 2 - (yc + z.D) ** 2, 0.0))
+        dentro = np.clip(np.minimum(xc + cuerda, q.x1) - np.maximum(xc - cuerda, q.x0), 0.0, None) / max(q.x1 - q.x0, 1e-9)
+        if rigida and q.p:
+            dentro = np.where((dentro > 1e-3) & (dentro < 1 - 1e-3), np.nan, dentro)
+        return q.H * dentro * (yc + z.D) / R
+
+    for x0, y0, a in zonas:
+        r = circulo_critico(
+            (x0 - 1.5 * a, x0 + a), (y0 + 0.02 * a, y0 + 3.0 * a), lambda X, Y: np.hypot(X - x0, Y - y0) + 1e-6, 1.5 * a, x0,
+            s.superficie, lambda x, y: s.peso(x, y, q), lambda x, y: s.resistencia(x, y, sin_drenaje), s.presion,
+            fuerza=horizontal if q.p else None, **kw)
+        if r is not None and (mejor is None or r.F < mejor.F):
+            mejor = r
+    return mejor
+
+
+def estabilidad_global(z: Zapata, peso: float, rigida: bool = True) -> tuple[CirculoCritico, str, str, str]:
+    """(círculo, combinación, lado del talud, situación) más desfavorables. ``peso``: característico de cimentación y relleno.
+
+    F es resistencia de cálculo entre efecto de cálculo: cumple con F ≥ 1.
+    """
+    t = z.talud_frontal
+    if t.altura is None:
+        raise FaltaDato("Falta la altura del talud.")
+    escala, techo = 1.5 * (t.altura + z.D + max(z.Lx, z.Ly)) + t.altura, 0.0
+    for e in z.estratos:
+        if techo < escala and e.phi is None and e.cu is None:
+            raise FaltaDato(f"Falta φ' o cu en «{e.nombre}».")
+        techo += e.espesor
+    situaciones = [False] + ([True] if any(e.cu is not None for e in z.estratos) else [])
+    casos = {}
+    for lado in ([t.lado] if t.lado else LADOS):
+        s = Seccion(z, lado)
+        cargas = [(carga(z, c, lado, peso), c.nombre) for c in combinaciones_global(z)] + [(Carga(0.0, 0.0, 0.0, 0.0), "sin la carga")]
+        for q, nombre in cargas:
+            for sin in situaciones:
+                casos.setdefault((s.b, sin, *(round(v, 6) for v in q)), (s, q, sin, nombre, lado))
+    # Tanteo con malla gruesa de todos los casos; los tres peores se afinan
+    tanteo = [(r.F, i, c) for i, c in enumerate(casos.values()) if (r := buscar(*c[:3], rigida, puntos=8, refinos=2)) is not None]
+    mejor = None
+    for _, _, (s, q, sin, nombre, lado) in sorted(tanteo, key=lambda f: f[:2])[:3]:
+        r = buscar(s, q, sin, rigida)
+        if r is not None and (mejor is None or r.F < mejor[0].F):
+            mejor = (r, nombre, lado, "sin drenaje" if sin else "con drenaje")
+    if mejor is None:
+        raise FaltaDato("No se ha encontrado ningún círculo de rotura válido.")
+    return mejor
+
+
+__all__ = ["Carga", "FaltaDato", "Seccion", "buscar", "carga", "combinaciones_global", "estabilidad_global"]

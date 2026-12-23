@@ -45,7 +45,7 @@ class Muro(_Base):
     talud_longitud: Optional[float] = Field(
         None, gt=0, description="Longitud horizontal del talud desde el muro; vacío = indefinido")
     sobrecarga: float = Field(0.0, ge=0)
-    psi2: float = Field(0.6, ge=0, le=1, description="ψ2 de la sobrecarga, para fisuración")
+    psi2: float = Field(0.7, ge=0, le=1, description="ψ2 de la sobrecarga, para fisuración; 0,7 en CTE DB SE Tabla 4.2, acciones variables del terreno")
     relleno: Estrato
     estratos: list[Estrato] = Field(..., min_length=1)
     talud_frontal: Optional[TaludFrontal] = Field(None, description="Terreno descendente junto a la cimentación; vacío = horizontal")
@@ -63,7 +63,7 @@ class Muro(_Base):
     recubrimiento: float = Field(40.0, ge=20, description="Alzado, mm")
     recubrimiento_zapata: float = Field(50.0, ge=20, description="mm; 70 si se hormigona contra el terreno")
     gamma_hormigon: float = Field(25.0, gt=0)
-    wk_max: Literal[0.2, 0.3, 0.4] = 0.3
+    wk_max: Literal[0.1, 0.2, 0.3, 0.4] = Field(0.3, description="mm; 0,1 en ambientes XS3, XA2 y XA3 (Anejo español)")
     cuantia_horizontal: Optional[float] = Field(
         None, ge=0.001, le=0.02, description="Horizontal del alzado, total de las dos caras. Vacío: 3,2 por mil con B 500 y "
                                              "4 por mil con menos límite elástico (AN/UNE-EN 1992-1-1, 9.6.3)")

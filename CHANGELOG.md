@@ -20,8 +20,8 @@
 - `q_Rk` en `zapatas`, `muros` y `losas`: resistencia característica al hundimiento del estudio geotécnico, comprobada en ELU con γR;v.
   Antes solo cabía `q_adm`, que se compara en ELS.
 - `talud_frontal` en `zapatas`, `muros` y `losas`: terreno descendente junto a la cimentación. Reduce el hundimiento con factores que
-  reproducen los valores publicados por el Ministerio de Transportes o, si son menores, con los del CTE. En muros entra también en la estabilidad global; en zapatas y
-  losas esta queda sin comprobar y el resultado es INCOMPLETO.
+  reproducen los valores publicados por el Ministerio de Transportes o, si son menores, con los del CTE. Entra también en la estabilidad global, para la que hace falta su altura.
+- Estabilidad global de `zapatas` y `losas` junto a un talud (Bishop, DA-3), con la carga de la cimentación en la coronación.
 - `losas`: `zonas_ks`, rectángulos con otro módulo de balasto.
 - Contraste con ejemplos publicados de zapata, muro, pilotes, encepado y losa (`tests/test_contraste_publicado.py`).
 - `pile_capacity_multi`: código `ES`, con γ = 1,55 y coeficiente de modelo 1,40.
@@ -30,6 +30,26 @@
 
 ### Corregido
 
+- **Auditoría independiente de `zapatas`, `muros`, `pilotes` y `losas`. Cambia resultados**, casi siempre a más desfavorable:
+  1. Pilotes de cabeza empotrada con carga horizontal: el momento de empotramiento ya entra en el reparto de axiles.
+  2. Estratos situados bajo 1,5·B: se comprueban con la zapata equivalente (2:1).
+  3. Punzonamiento y flexión hacia arriba en pilares traccionados; si no cabe la armadura superior, NO CUMPLE.
+  4. Muros con cohesión en el relleno: grieta de tracción, y presión no menor que 0,25·σ'v (CTE DB SE-C 6.2.5(9)).
+  5. Presión total, y no solo la efectiva, al comparar con `q_adm` y `q_Rk`.
+  6. Peso del relleno sobre el encepado, que faltaba (`gamma_relleno`).
+  7. Fisuración: abertura calculada (EN 1992-1-1 §7.3.4) en vez de las tablas 7.2N y 7.3N; se admite `wk_max` = 0,1 mm.
+  8. Separación, hueco libre y diámetro mínimo de las barras dadas.
+  9. Un estrato sin datos ya no oculta que otro falle a hundimiento.
+  10. Casos que daban error de cálculo en vez de resultado.
+  11. Aviso si el terreno definido no llega a la zona de influencia.
+  12. Estabilidad global de muros: se buscan también los círculos que solo cortan el talud.
+  13. Malla de `losas`: medio pilar por defecto; antes el momento en su cara salía hasta un 20 % bajo.
+  14. Deslizamiento con el ángulo de estado crítico, φ'cv o 3/4·φ', sin cohesión (EN 1997-1 §6.5.3(10)).
+  15. La patilla solo reduce el anclaje si el recubrimiento pasa de 3Ø.
+  16. **Cargas permanentes de distinto origen**: se mayoran por separado (1,35·empuje + 1,00·peso). Campo nuevo `origen`.
+  17. ψ2 de la sobrecarga en muros: 0,7 (antes 0,6).
+- **Coeficiente de lo permanente favorable en el hormigón: 0,80** (CTE DB SE Tabla 4.1; antes 1,00). **Cambia resultados.** En el terreno sigue en 1,00,
+  el que acompaña a los γR del Anejo de EN 1997-1. Con `gamma_G_fav_hormigon=1.0` se recupera el de EN 1990.
 - **Muro en ménsula: las tierras sobre la puntera pesaban con el γ del relleno del trasdós, del lado inseguro si el relleno pesa más.** Ahora
   usan el del terreno de delante. **Cambia resultados.**
 - **Factores de talud con drenaje, del lado inseguro** en el término de cohesión y, por encima de unos 18°, en los otros dos. Ahora se toma

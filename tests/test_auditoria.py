@@ -1,0 +1,287 @@
+"""Fallos hallados en la auditoría de fórmulas, cada uno contra un cálculo aparte."""
+import math
+
+import pytest
+
+from foundationcalc.crack_width_ec2 import CrackWidthInput, crack_width_EC2
+from foundationcalc.losas import Losa, comprobar_losa
+from foundationcalc.losas.modelo import Apoyo, CargaApoyo, Hipotesis
+from foundationcalc.muros import Muro, comprobar_muro
+from foundationcalc.muros.calculo import _Disenador
+from foundationcalc.pilotes import Pilotaje, comprobar_pilotaje
+from foundationcalc.zapatas import Accion, Armado, Estrato, TaludFrontal, Zapata, comprobar
+
+
+def G(N, **k):
+    return Accion(nombre="G", tipo="G", N=N, **k)
+
+
+def W(N=0.0, **k):
+    return Accion(nombre="W", tipo="Q", categoria="viento", N=N, **k)
+
+
+def arena(**k):
+    return Estrato(**{**dict(nombre="Arena", espesor=10, gamma=19, gamma_sat=20, phi=32, E=40), **k})
+
+
+def zap(**k):
+    return Zapata(**{**dict(Lx=2.5, Ly=2.0, h=.6, D=1.5, pilar_x=.4, pilar_y=.4, estratos=[arena()], acciones=[G(800)]), **k})
+
+
+ARCILLA = dict(nombre="Arcilla", espesor=60, gamma=19, gamma_sat=20, cu=60, phi=24, E=15)
+
+
+def pil(**k):
+    return Pilotaje(**{**dict(D=.6, L=20, ejecucion="lodos", nx=2, ny=2, sx=1.8, sy=1.8, pilar_x=.6, pilar_y=.6, canto=1.3,
+                              prof_base=1.3, fck=30, estratos=[ARCILLA]), **k})
+
+
+def estados(r):
+    return {c.clave: c.estado.value for c in r.comprobaciones}
+
+
+def test_1_el_empotramiento_de_los_pilotes_se_equilibra_con_axiles():
+    p = pil(acciones=[G(700), W(Vx=200)])
+    r = comprobar_pilotaje(p)
+    # Viga larga sobre balasto constante con la cabeza sin giro (Hetényi): M0 = H/(2λ)
+    m = (1 + 0.5 / 9) * (1 + 1 / 9)                         # F.60 y F.61 con s = 3D
+    lam = (67 * 60 / m ** 4 / (4 * p.Ec * math.pi * 0.6 ** 4 / 64)) ** 0.25
+    H = 1.5 * 200
+    dN = (H * 1.3 + H / (2 * lam)) / (2 * 1.8)
+    assert max(r.axiles) - min(r.axiles) == pytest.approx(2 * dN, rel=0.01)
+    assert dN > 2 * H * 1.3 / 3.6
+    # Sin balasto no se sabe ese momento: nada que dependa del axil se da por bueno
+    est = estados(comprobar_pilotaje(pil(estratos=[dict(nombre="Grava", espesor=60, gamma=20, phi=36, E=60)], acciones=[G(700), W(Vx=60)])))
+    assert {est[k] for k in ("hundimiento", "arranque", "tope")} == {"NO COMPROBADO"}
+
+
+def test_2_las_tierras_sobre_el_encepado_pesan():
+    a, b = (comprobar_pilotaje(pil(prof_base=4.3, gamma_relleno=g, acciones=[G(600)])) for g in (0, 18))
+    assert b.axiles[0] - a.axiles[0] == pytest.approx(1.35 * 18 * 3 * (2.9 ** 2 - 0.36) / 4)
+
+
+def test_3_pilar_traccionado_en_zapata():
+    r = comprobar(zap(Lx=5, Ly=5, h=.3, D=4, acciones=[G(50), W(-900)]))
+    sx, sy = (next(a for a in r.armados if a.cara == "superior" and a.direccion == e) for e in "XY")
+    d, N = (sx.d + sy.d) / 2, 1.5 * 900 - 0.8 * 50
+    k, rho = min(1 + math.sqrt(0.2 / d), 2), math.sqrt(sx.As / (5e6 * sx.d) * sy.As / (5e6 * sy.d))
+    vc = max(0.12 * k * (100 * rho * 25) ** (1 / 3), 0.035 * k ** 1.5 * 5) * 1e3
+
+    def u(a):
+        per, area = 1.6 + 2 * math.pi * a, 0.16 + 1.6 * a + math.pi * a * a
+        return 1.15 * N * (1 - area / 25) / (per * d) / (vc * 2 * d / a)
+    assert r["punzonamiento_sup"].aprovechamiento == pytest.approx(max(u(2 * d * i / 400) for i in range(1, 401)), rel=2e-3)
+    assert r["punzonamiento_sup"].aprovechamiento > 1
+    # La flexión superior que no cabe falla; antes no se decía nada
+    r = comprobar(zap(Lx=6, Ly=6, h=.25, D=6, acciones=[G(50), W(-1900)]))
+    assert estados(r)["flexion_sup_x"] == "NO CUMPLE"
+
+
+def _losa(P11, **k):
+    X = (2.5, 7.5, 12.5)
+    ap = [Apoyo(nombre=f"P{i}{j}", x=x, y=y, bx=.4, by=.4) for i, x in enumerate(X) for j, y in enumerate(X)]
+    hs = [Hipotesis(nombre="G", tipo="G", cargas=[CargaApoyo(apoyo=a.nombre, N=100 if a.nombre == "P11" else 600) for a in ap]),
+          Hipotesis(nombre="W", tipo="Q", categoria="viento", cargas=[CargaApoyo(apoyo="P11", N=P11)])]
+    return Losa(**{**dict(Lx=15, Ly=15, h=.4, D=1.5, malla=.6, ks=15000, apoyos=ap, hipotesis=hs, estratos=[arena(espesor=20, phi=34, E=60)]), **k})
+
+
+def test_3_pilar_traccionado_en_losa():
+    c = comprobar_losa(_losa(-700))["punzonamiento_sup"]
+    assert "P11" in c.detalle and c.aprovechamiento > 1
+    # Cota superior de la tensión: toda la tracción, sin descontar el peso de dentro del perímetro
+    d = 0.4 - 0.05 - 0.02
+    a = 2 * d
+    assert 0.6 < c.Ed / (1.15 * (1.5 * 700 - 100) / ((1.6 + 2 * math.pi * a) * d)) <= 1.02
+    assert "punzonamiento_sup" not in estados(comprobar_losa(_losa(-10)))
+
+
+@pytest.mark.parametrize("c", [5, 15, 40])
+@pytest.mark.parametrize("agua", [0.0, 2.5])
+def test_4_grieta_de_traccion_y_presion_minima(c, agua):
+    m = Muro(H=5, e_coronacion=.3, e_base=.5, puntera=1.2, talon=3.2, canto=.6, tierras_puntera=.4, agua_trasdos=agua,
+             relleno=Estrato(nombre="R", espesor=10, gamma=19, gamma_sat=20, phi=30, c=c), estratos=[arena(espesor=20, phi=36, E=60)])
+    tp = {}
+    for k_min in (0.0, 0.25):
+        d = _Disenador(m, m.estratos[0], True)
+        d.min_pressure_ratio = k_min
+        tp = d._active_thrust_parts()
+        n, P, M = 20000, 0.0, 0.0
+        for i in range(n):                                  # integración directa de la presión
+            z = (i + 0.5) * 5.6 / n
+            seco = min(z, 5.6 - agua)
+            s = 19 * seco + (20 - 9.81) * (z - seco)
+            p = max(s / 3 - 2 * c / math.sqrt(3), k_min * s, 0.0) * 5.6 / n
+            P, M = P + p, M + p * (5.6 - z)
+        assert tp["P_h_earth"] == pytest.approx(P, rel=1e-4, abs=1e-6)
+        assert tp["z_earth"] == pytest.approx(M / P if P else 0.0, rel=1e-4, abs=1e-6)
+    assert _Disenador(m, m.estratos[0], True).min_pressure_ratio == 0.25
+
+
+def test_5_estrato_blando_bajo_la_zona_de_influencia():
+    blando = Estrato(nombre="Blando", espesor=6, gamma=16, cu=12, E=4)
+    r = comprobar(zap(Lx=2, Ly=2, D=1, acciones=[G(1100)], estratos=[arena(espesor=4.1, phi=38, E=80), blando]))
+    V = 1.35 * (1100 + 2 * 2 * .6 * 25 + .4 * (4 - .16) * 18)
+    ds, Rd = (V - 19 * 4) / 5.1 ** 2, (math.pi + 2) * 12 * 1.2 / 2.15
+    c = r["hundimiento_profundo"]
+    assert (c.Ed, c.Rd) == pytest.approx((ds, Rd)) and c.aprovechamiento > 1.6
+    sin = comprobar(zap(Lx=2, Ly=2, D=1, acciones=[G(1100)], estratos=[arena(espesor=4.1, phi=38), arena(nombre="?", phi=None)]))
+    assert estados(sin)["hundimiento_profundo"] == "NO COMPROBADO"
+    # Muro: reparto en una sola dirección
+    m = Muro(H=3, e_coronacion=.3, e_base=.3, puntera=.5, talon=1.2, canto=.4, relleno=Estrato(nombre="R", espesor=5, gamma=18, phi=30),
+             estratos=[arena(espesor=3.2, phi=38), blando])
+    c = comprobar_muro(m)["hundimiento_profundo"]
+    d = _Disenador(m, m.estratos[0], True)
+    ref = []
+    for caso in d._cases():
+        a = d._factored_actions(*caso)
+        b = 2 - 2 * abs(a.e_x)
+        ic = 0.5 * (1 + math.sqrt(max(1 - a.H_d / ((b + 3.2) * 12), 0)))
+        ref.append((a.V_d - 19 * .4 * b) / (b + 3.2) / ((math.pi + 2) * 12 * ic / 2.15))
+    assert c.aprovechamiento == pytest.approx(max(ref), rel=1e-3)
+
+
+def test_6_tension_admisible_bruta_con_agua():
+    r = comprobar(zap(D=3.5, nivel_freatico=0., q_adm=200, estratos=[arena(phi=None)]))
+    peso = 5 * .6 * 25 + (5 - .16) * 2.9 * 18
+    assert r["q_adm"].Ed == pytest.approx((800 + peso) / 5)
+    assert r["q_adm"].estado.value == "NO CUMPLE"
+
+
+def test_7_fisuracion_directa_con_70_mm():
+    z = zap(Lx=2.5, Ly=2.5, h=.7, recubrimiento=70, q_adm=800, acciones=[G(1200)], armado_x=Armado(diametro=16, separacion=250))
+    c = comprobar(z)["fisuracion_x"]
+    n = math.ceil((2500 - 140 - 16) / 250) + 1
+    As, d = n * math.pi * 64 / 2.5, 622.0
+    ae = 200 / (22 * 3.3 ** .3)
+    x = d * (-ae * As / (1000 * d) + math.sqrt((ae * As / (1000 * d)) ** 2 + 2 * ae * As / (1000 * d)))
+    w = crack_width_EC2(CrackWidthInput(bar_diameter_mm=16, cover_mm=70, fct_eff_MPa=.3 * 25 ** (2 / 3), sigma_s_MPa=c.Ed,
+                                        Ecm_MPa=22000 * 3.3 ** .3, rho_p_eff=As / 1000 / min(2.5 * 78, (700 - x) / 3, 350))).wk_mm
+    assert c.estado.value == "NO CUMPLE" and w > 0.5
+    assert f"wk = {w:.2f}".replace(".", ",") in c.detalle
+
+
+def test_8_separacion_de_las_barras_dadas():
+    est = estados(comprobar(zap(armado_x=Armado(diametro=32, separacion=600), armado_y=Armado(diametro=25, separacion=20))))
+    assert est["separacion_x"] == est["separacion_y"] == "NO CUMPLE"
+    assert estados(comprobar(zap(armado_x=Armado(diametro=16, separacion=200))))["separacion_x"] == "CUMPLE"
+
+
+def test_9_la_tension_del_estudio_no_tapa_un_estrato_que_falla():
+    r = comprobar(zap(q_adm=400, estratos=[arena(espesor=2, phi=18), arena(nombre="x", phi=None)], acciones=[G(1500)]))
+    assert estados(r)["hundimiento"] == "NO CUMPLE"
+
+
+def test_10_datos_que_no_hacen_falta_no_dan_error():
+    r = comprobar(zap(D=1, nivel_freatico=2.5, estratos=[Estrato(nombre="a", espesor=2.4, gamma=18, phi=30, E=30), arena()]))
+    assert r["hundimiento"].Rd > 0
+    r = comprobar_pilotaje(pil(estratos=[dict(nombre="Grava", espesor=40, gamma=20, qs=60, qp=4000, nh=10)], acciones=[G(100), W(-1500)]))
+    assert r["arranque_bloque"].Rd > 0
+
+
+def test_11_aviso_si_el_terreno_definido_no_llega():
+    corto = "sin que haya reconocimiento"
+    assert any(corto in a for a in comprobar(zap(estratos=[arena(espesor=.5)])).avisos)
+    assert not any(corto in a for a in comprobar(zap()).avisos)
+
+
+def test_12_muro_sobre_un_talud_alto():
+    kw = dict(H=2, e_coronacion=.3, e_base=.4, puntera=.8, talon=1.8, canto=.5, tierras_puntera=.5,
+              relleno=Estrato(nombre="R", espesor=5, gamma=19, phi=32), estratos=[Estrato(nombre="S", espesor=60, gamma=19, phi=36, c=3, E=60)])
+    r = comprobar_muro(Muro(**kw, talud_frontal=TaludFrontal(beta=26, berma=3, altura=25)))
+    assert r.circulo.F < 0.94                               # círculo hallado aparte en la auditoría: 0,938
+    sin = comprobar_muro(Muro(**kw, talud_frontal=TaludFrontal(beta=26, berma=3)))
+    assert estados(sin)["global"] == "NO COMPROBADO"
+
+
+def test_13_la_malla_automatica_capta_el_momento_en_la_cara():
+    def M(malla):
+        l = Losa(Lx=10, Ly=8, h=.6, D=1, ks=2e4, variacion_ks=1, malla=malla, estratos=[arena(espesor=20, E=None)],
+                 apoyos=[Apoyo(nombre=n, x=x, y=y, bx=.5, by=.5) for n, x, y in (("A", 1.5, 1.5), ("B", 5.2, 4.1), ("C", 8.5, 6.5))],
+                 hipotesis=[Hipotesis(nombre="G", tipo="G", cargas=[CargaApoyo(apoyo=n, N=N) for n, N in (("A", 600), ("B", 1500), ("C", 700))])])
+        return max(x["M_inf"] for x in comprobar_losa(l).modelos if x["tipo"] == "ELU")
+    assert M(None) > 1.12 * M(0.5)
+
+
+def test_14_rozamiento_en_la_base():
+    acc = [G(400), W(Vx=60)]
+    V = comprobar(zap(acciones=acc))["deslizamiento"].Rd * 1.1 / math.tan(math.radians(24))
+    for kw, delta in ((dict(phi_cv=30), 30), (dict(), 24)):
+        assert comprobar(zap(acciones=acc, estratos=[arena(**kw)]))["deslizamiento"].Rd == pytest.approx(V * math.tan(math.radians(delta)) / 1.1)
+
+
+def test_15_la_patilla_solo_reduce_con_recubrimiento_suficiente():
+    from foundationcalc.zapatas.calculo import alfa_patilla
+    assert [alfa_patilla(*x) for x in ((16, 184, 50), (20, 180, 50), (12, 60, 50), (25, 50, 100))] == [0.7, 1.0, 1.0, 1.0]
+
+
+# ------------------------------------------------- 16: permanentes de distinto origen
+def _peso_y_empuje(Vx, **k):
+    from foundationcalc.zapatas import Accion, Estrato, Zapata
+
+    return Zapata(**{**dict(Lx=2.4, Ly=2.0, h=.5, D=1.0, pilar_x=.4, pilar_y=.4, gamma_relleno=18,
+                            estratos=[Estrato(espesor=20, gamma=19, phi=30, c=0, E=40)],
+                            acciones=[Accion(nombre="Peso", tipo="G", N=400), Accion(nombre="Empuje", tipo="G", Vx=Vx)]), **k})
+
+
+def test_16_empuje_mayorado_con_el_peso_sin_mayorar():
+    import math
+
+    from foundationcalc.zapatas import comprobar
+    from foundationcalc.zapatas.calculo import peso, tension_efectiva
+
+    z = _peso_y_empuje(170)
+    assert tension_efectiva(z, 1.0) == 19
+    V, H = 400 + peso(z), 1.35 * 170
+    # Deslizamiento con φ'cv = 3/4·φ' (sin dar φ'cv)
+    r = comprobar(z)
+    assert r["deslizamiento"].aprovechamiento == pytest.approx(H / (V * math.tan(math.radians(22.5)) / 1.10), rel=1e-6)
+    # Hundimiento, Anexo D con las dos cargas del mismo caso
+    B, L = 2.4 - 2 * H * .5 / V, 2.0
+    Nq = math.exp(math.pi * math.tan(math.radians(30))) * math.tan(math.radians(60)) ** 2
+    Ng = 2 * (Nq - 1) * math.tan(math.radians(30))
+    lado, otro = min(B, L), max(B, L)
+    mB, mL = (2 + lado / otro) / (1 + lado / otro), (2 + otro / lado) / (1 + otro / lado)
+    m = mB if B <= L else mL                    # H paralela a B
+    i = 1 - H / V
+    R = B * L * (19 * Nq * (1 + lado / otro * .5) * i ** m + .5 * 19 * lado * Ng * (1 - .3 * lado / otro) * i ** (m + 1)) / 2.15
+    assert r["hundimiento"].aprovechamiento == pytest.approx(V / R, rel=0.01)
+    assert r["hundimiento"].estado.value == "NO CUMPLE"
+
+
+def test_16_origen_declarado_y_por_defecto():
+    from foundationcalc.zapatas import Accion
+    from foundationcalc.zapatas.combinaciones import generar
+
+    def elu(*acc):
+        return {(c.N, c.Vx, c.g_peso) for c in generar(_peso_y_empuje(0, acciones=list(acc)))["ELU"]}
+
+    peso, otro = Accion(nombre="A", tipo="G", N=100), Accion(nombre="B", tipo="G", N=100, Vx=10)
+    unidos = {(270, 13.5, 1.35), (200, 10, 1.0)}
+    assert elu(peso, otro.model_copy(update={"origen": "Peso"})) == unidos
+    assert len(elu(peso, otro)) == 4 and (200, 10, 1.0) in elu(peso, otro)
+    assert any(c[1] == 13.5 and c[2] == 1.0 for c in elu(peso, otro))
+    assert len(elu(otro)) == 2                                             # única permanente y comprime: va con el peso
+    assert len(elu(Accion(nombre="T", tipo="G", N=-100))) == 4             # un tiro permanente, no
+    with pytest.raises(ValueError, match="origen"):
+        elu(*[Accion(nombre=f"E{i}", tipo="G", Vx=1) for i in range(8)])
+
+
+def test_16_losa_y_coeficiente_favorable_del_hormigon():
+    from foundationcalc.losas import Apoyo, CargaApoyo, Estrato, Hipotesis, Losa
+    from foundationcalc.losas.calculo import combinaciones, como_zapata
+    from foundationcalc.zapatas.combinaciones import generar
+
+    hs = [Hipotesis(nombre="P", tipo="G", cargas=[CargaApoyo(apoyo="A", N=400), CargaApoyo(apoyo="B", N=200)]),
+          Hipotesis(nombre="E", tipo="G", cargas=[CargaApoyo(apoyo="A", Vx=100)])]
+    l = Losa(Lx=6, Ly=4, h=.5, D=1, ks=2e4, apoyos=[Apoyo(nombre="A", x=1, y=2, bx=.4, by=.4), Apoyo(nombre="B", x=5, y=2, bx=.4, by=.4)],
+             hipotesis=hs, estratos=[Estrato(espesor=20, gamma=19, phi=30)])
+    assert {c.f for c in combinaciones(l)["ELU"]} == {(a, b) for a in (1.35, .8) for b in (1.35, .8)}
+    assert all(c.g == c.f[0] for c in combinaciones(l)["ELU"])              # el peso propio va con P, aunque su resultante tenga momento
+    geo = generar(como_zapata(l))["ELU"]
+    assert {(round(c.N / 600, 2), round(c.Vx / 100, 2)) for c in geo} == {(a, b) for a in (1.35, 1.0) for b in (1.35, 1.0)}
+
+
+def test_17_psi2_del_terreno_en_muros():
+    from foundationcalc.muros import Muro
+
+    assert Muro.model_fields["psi2"].default == 0.7

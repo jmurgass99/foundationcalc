@@ -11,7 +11,7 @@ import math
 from typing import Optional
 
 from ..design.reinforcement import anchorage_length_ec2
-from ..zapatas.calculo import GAMMA_W, _comp, _n, _ratio, _sin
+from ..zapatas.calculo import GAMMA_W, _comp, _n, _ratio, _sin, alfa_patilla
 from ..zapatas.combinaciones import Comb, generar
 from ..zapatas.modelo import Comprobacion, Estado
 from . import terreno as t
@@ -21,19 +21,56 @@ from .seccion import Seccion, elegir
 EC7, EC2 = "EN 1997-1", "EN 1992-1-1"
 
 
+class _Lateral:
+    """Respuesta horizontal del pilote. Es lineal: se resuelve una vez por eje para H = 1 y M = 1 y se combina."""
+
+    def __init__(self, p: Pilotaje):
+        self.p, self._unit = p, {}
+
+    def _unitaria(self, eje: str, empotrada: bool, H: float, M: float) -> t.Flexion:
+        clave = (eje, H, M)
+        if clave not in self._unit:
+            p, m = self.p, t.factor_grupo_T(self.p, eje)
+            self._unit[clave] = t.viga_winkler(p.L, p.Ec * math.pi * p.D ** 4 / 64, lambda z: t.balasto(p, z, m), H, M, empotrada)
+        return self._unit[clave]
+
+    def empotramiento(self, eje: str) -> float:
+        """Momento en cabeza por unidad de carga horizontal (m), con el giro impedido."""
+        return abs(self._unitaria(eje, True, 1.0, 0.0).M0)
+
+    def __call__(self, r: "_Reparto") -> tuple[float, float, float]:
+        """(M, V, desplazamiento en cabeza en mm), con las dos direcciones a la vez."""
+        Ms, Vs, ys = [0.0], [0.0], [0.0]
+        for eje in "XY":
+            H, M = r.Hd[eje], r.M[eje]
+            partes = [(c, self._unitaria(eje, r.empotrada[eje], *u)) for c, u in ((H, (1.0, 0.0)), (M, (0.0, 1.0))) if c > 1e-6]
+            if partes:
+                Ms.append(float(abs(sum(c * f.momentos for c, f in partes)).max()))
+                Vs.append(float(abs(sum(c * f.cortantes for c, f in partes)).max()))
+                ys.append(sum(c * f.y0 for c, f in partes))
+        return math.hypot(*Ms), math.hypot(*Vs), math.hypot(*ys)
+
+
 class _Reparto:
     """Esfuerzos en cabeza de los pilotes para una combinación, con encepado rígido."""
 
-    def __init__(self, p: Pilotaje, c: Comb, F_neg: float = 0.0):
+    def __init__(self, p: Pilotaje, c: Comb, lateral: _Lateral, F_neg: float = 0.0):
         A = p.lado_x * p.lado_y
         self.c = c
-        W = p.gamma_hormigon * A * p.canto
+        W = p.gamma_hormigon * A * p.canto + p.gamma_relleno * max(p.prof_base - p.canto, 0.0) * (A - p.pilar_x * p.pilar_y)
         # La subpresión del encepado solo descuenta al buscar el axil mínimo
         zw = p.nivel_freatico if p.nivel_freatico is not None else math.inf
         U = GAMMA_W * max(p.prof_base - zw, 0.0) * A
         self.V = c.N + c.g_peso * W
         Mx, My = c.Mx + c.Vy * p.canto, c.My + c.Vx * p.canto
         Ix, Iy = sum(y * y for _, y in p.posiciones), sum(x * x for x, _ in p.posiciones)
+        # Las cabezas empotradas devuelven al encepado su momento de empotramiento, que también se equilibra con axiles
+        self.falta = ""
+        try:
+            Mx += c.Vy * lateral.empotramiento("Y") if Ix and c.Vy else 0.0
+            My += c.Vx * lateral.empotramiento("X") if Iy and c.Vx else 0.0
+        except t.FaltaDato as err:
+            self.falta = f"El axil de los pilotes depende del momento en sus cabezas empotradas. {err}"
         dN = [(My * x / Iy if Iy else 0.0) + (Mx * y / Ix if Ix else 0.0) for x, y in p.posiciones]
         self.N = [self.V / p.n + d for d in dN]
         self.N_max = max(self.N) + F_neg
@@ -120,7 +157,7 @@ def _arranque(p: Pilotaje, rs, falta, elu: list[_Reparto]) -> list[Comprobacion]
     if p.n > 1 and v.V_min < 0:
         filas = []
         for r in rs:
-            _, Rs, Wt = t.bloque(p, r.situacion == "a corto plazo")
+            Rs, Wt = t.fuste_bloque(p, r.situacion == "a corto plazo")
             Rd = g.reduccion_traccion * Rs / (g.modelo_t * g.gamma_st) + 0.9 * Wt
             filas.append((_ratio(-v.V_min, Rd), -v.V_min, Rd, v.c.nombre, f"{r.situacion}; 0,9 del peso efectivo del terreno del bloque"))
         out.append(_comp("arranque_bloque", "Arranque del grupo como bloque", f"{EC7} §7.6.3.1(4)", filas, "kN"))
@@ -157,32 +194,6 @@ def _asiento(p: Pilotaje, rs, falta, car: list[_Reparto]) -> Comprobacion:
         filas.append((s2 / p.asiento_limite, s2, p.asiento_limite, v.c.nombre,
                       f"grupo, zapata equivalente de {_n(B, 1)} m de lado menor y {_n(esp, 1)} m de terreno; sin consolidación"))
     return _comp(*d, filas, "mm")
-
-
-class _Lateral:
-    """Respuesta horizontal del pilote. Es lineal: se resuelve una vez por eje para H = 1 y M = 1 y se combina."""
-
-    def __init__(self, p: Pilotaje):
-        self.p, self._unit = p, {}
-
-    def _unitaria(self, eje: str, empotrada: bool, H: float, M: float) -> t.Flexion:
-        clave = (eje, H, M)
-        if clave not in self._unit:
-            p, m = self.p, t.factor_grupo_T(self.p, eje)
-            self._unit[clave] = t.viga_winkler(p.L, p.Ec * math.pi * p.D ** 4 / 64, lambda z: t.balasto(p, z, m), H, M, empotrada)
-        return self._unit[clave]
-
-    def __call__(self, r: _Reparto) -> tuple[float, float, float]:
-        """(M, V, desplazamiento en cabeza en mm), con las dos direcciones a la vez."""
-        Ms, Vs, ys = [0.0], [0.0], [0.0]
-        for eje in "XY":
-            H, M = r.Hd[eje], r.M[eje]
-            partes = [(c, self._unitaria(eje, r.empotrada[eje], *u)) for c, u in ((H, (1.0, 0.0)), (M, (0.0, 1.0))) if c > 1e-6]
-            if partes:
-                Ms.append(float(abs(sum(c * f.momentos for c, f in partes)).max()))
-                Vs.append(float(abs(sum(c * f.cortantes for c, f in partes)).max()))
-                ys.append(sum(c * f.y0 for c, f in partes))
-        return math.hypot(*Ms), math.hypot(*Vs), math.hypot(*ys)
 
 
 def _estructural(p: Pilotaje, elu: list[_Reparto], lateral: _Lateral):
@@ -319,7 +330,9 @@ def _encepado(p: Pilotaje, elu: list[_Reparto]) -> tuple[list[Comprobacion], lis
         lbd = anchorage_length_ec2(a, p.fck, p.fyk, As * fyd * g.gamma_s_acero / p.fyk, As_disp)[1]
         disp, gancho = recta, lbd > recta
         if gancho:
-            lbd = anchorage_length_ec2(a, p.fck, p.fyk, As * fyd * g.gamma_s_acero / p.fyk, As_disp, True)[1]
+            libre = (p.D * 1000 - n_b * a) / (n_b - 1)          # barras concentradas sobre el pilote
+            lbd = anchorage_length_ec2(a, p.fck, p.fyk, As * fyd * g.gamma_s_acero / p.fyk, As_disp,
+                                       alfa_patilla(a, libre, p.recubrimiento_encepado) < 1)[1]
             disp = recta + p.canto * 1000 - 2 * p.recubrimiento_encepado
         comp.append(_comp(f"encepado_tirante_{eje}", f"Encepado: tirante según {eje}", f"{EC2} §6.5.3",
                           [(As / As_disp, T, As_disp * fyd / 1e3, r.c.nombre, "por banda de pilotes; fyd ≤ 400 MPa")], "kN"))
@@ -396,20 +409,23 @@ def _avisos(p: Pilotaje, s_neg: float) -> list[str]:
     return av
 
 
+_DEL_AXIL = ("hundimiento", "arranque", "tope", "asiento", "encepado")
+
+
 def comprobar_pilotaje(p: Pilotaje) -> ResultadoPilotaje:
     """Comprueba la cimentación y elige los armados que no se hayan dado."""
     combs = generar(_ComoZapata(p))
-    F = t.rozamiento_negativo(p)
-    elu = [_Reparto(p, c, p.g.gamma_G * F) for c in combs["ELU"]]
-    car = [_Reparto(p, c, F) for c in combs["ELS-car"]]
-    cp = [_Reparto(p, c, F) for c in combs["ELS-cp"]]
+    F, lateral = t.rozamiento_negativo(p), _Lateral(p)
+    elu = [_Reparto(p, c, lateral, p.g.gamma_G * F) for c in combs["ELU"]]
+    est = [_Reparto(p, c, lateral, p.g.gamma_G * F) for c in combs["ELU-hormigon"]]
+    car = [_Reparto(p, c, lateral, F) for c in combs["ELS-car"]]
+    cp = [_Reparto(p, c, lateral, F) for c in combs["ELS-cp"]]
     rs, falta = _resistencias(p)
     comp = _hundimiento(p, rs, falta, elu, p.g.gamma_G * F) + _arranque(p, rs, falta, elu)
     falta_els = "Faltan las combinaciones de servicio."
     comp.append(_tope(p, cp) if cp else _sin("tope", "Tope estructural", "AN/UNE-EN 1997-1 AN.4.1.4", falta_els))
     comp.append(_asiento(p, rs, falta, car) if car else _sin("asiento", "Asiento", "CTE DB SE-C F.2.6", falta_els))
-    lateral = _Lateral(p)
-    c_est, armados, s = _estructural(p, elu, lateral)
+    c_est, armados, s = _estructural(p, est, lateral)
     if car:
         comp += _horizontal(p, car, s, lateral)
     elif any(r.H > 1e-6 for r in elu):
@@ -417,8 +433,14 @@ def comprobar_pilotaje(p: Pilotaje) -> ResultadoPilotaje:
     avisos = _avisos(p, F)
     if any(r.H > 1e-6 for r in car) and not any(c.clave == "horizontal" for c in comp):
         avisos.append("La carga horizontal no pasa del 10 % de la vertical: el CTE (5.3.6) no exige comprobar la rotura horizontal.")
-    c_enc, a_enc = _encepado(p, elu)
+    c_enc, a_enc = _encepado(p, est)
     comp += c_est + c_enc
+    falta_m0 = next((x.falta for x in elu + est + car + cp if x.falta), "")
+    if falta_m0:
+        # Sin ese momento el axil queda corto: lo que falla, falla; lo que cumple no se puede dar por bueno
+        comp = [_sin(x.clave, x.nombre, x.norma, falta_m0) if x.estado is Estado.CUMPLE and x.clave.startswith(_DEL_AXIL) else x for x in comp]
+        if not any(x.clave == "arranque" for x in comp):
+            comp.append(_sin("arranque", "Arranque del pilote más traccionado", f"{EC7} §7.6.3.3", falta_m0))
     pes = max(elu, key=lambda r: r.N_max)
     return ResultadoPilotaje(
         pilotaje=p, comprobaciones=comp, armados=armados + a_enc, avisos=avisos, axiles=pes.N,
@@ -456,11 +478,12 @@ def dimensionar_longitud(p: Pilotaje, L_max: float = 40.0, paso: float = 0.5) ->
     L = math.ceil(minimo / paso - 1e-9) * paso
     combs = generar(_ComoZapata(p))["ELU"]
     F = p.g.gamma_G * t.rozamiento_negativo(p)
-    elu = [_Reparto(p, c, F) for c in combs]
     while L <= min(L_max, fondo) + 1e-9:
         q = p.model_copy(update={"L": L})
         L += paso
         # Primero el hundimiento, que es rápido y casi siempre manda
+        lateral = _Lateral(q)
+        elu = [_Reparto(q, c, lateral, F) for c in combs]
         if any(c.estado is Estado.NO_CUMPLE for c in _hundimiento(q, *_resistencias(q), elu, F)):
             continue
         r = comprobar_pilotaje(q)

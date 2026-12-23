@@ -52,12 +52,14 @@ def _datos(b: Losa, v: int) -> dict:
     d["apoyos"] = _filas(st.data_editor(ap, num_rows="dynamic", width="stretch", key=f"los_ap{v}", height=220))
 
     st.markdown("**Hipótesis de carga**. q es la carga uniforme en toda la losa (kPa), sin el peso propio.")
-    hip = pd.DataFrame([h.model_dump(include={"nombre", "tipo", "categoria", "grupo", "q"}) for h in b.hipotesis],
-                       columns=["nombre", "tipo", "categoria", "grupo", "q"]).astype({"categoria": object, "grupo": object})
+    hip = pd.DataFrame([h.model_dump(include={"nombre", "tipo", "categoria", "origen", "grupo", "q"}) for h in b.hipotesis],
+                       columns=["nombre", "tipo", "categoria", "origen", "grupo", "q"]).astype({"categoria": object, "origen": object, "grupo": object})
     hs = _filas(st.data_editor(hip, num_rows="dynamic", width="stretch", key=f"los_hip{v}", column_config={
         "tipo": texto(options=["G", "Q", "ELU", "EQU", "ELS-car", "ELS-cp"], required=True,
                       help="G y Q: características. Las demás: combinaciones ya mayoradas"),
         "categoria": texto("categoría (ψ)", options=list(PSI)),
+        "origen": st.column_config.TextColumn(help="Solo en G. Las permanentes de distinto origen se mayoran por separado: un empuje de "
+                                                   "tierras y el peso que lo estabiliza. «peso» es el de la estructura. Vacío: va con el peso si solo comprime"),
         "grupo": st.column_config.TextColumn(help="Las variables del mismo grupo no actúan a la vez")}))
     st.markdown("**Cargas en los apoyos** (kN, kN·m; N positivo comprime; se puede pegar desde una hoja de cálculo)")
     car = pd.DataFrame([{"hipotesis": h.nombre, **x.model_dump()} for h in b.hipotesis for x in h.cargas],
@@ -78,7 +80,7 @@ def _datos(b: Losa, v: int) -> dict:
     st.markdown("**Terreno**, desde la superficie (kN/m³, grados, kPa; E en MPa). Lo que dejes vacío no se comprueba.")
     est = pd.DataFrame([e.model_dump() for e in b.estratos], columns=_COLS_EST).astype({k: float for k in _COLS_EST[1:]})
     d["estratos"] = _filas(st.data_editor(est, num_rows="dynamic", width="stretch", key=f"los_est{v}", column_config={
-        "gamma": numero("γ"), "gamma_sat": numero("γ sat"), "phi": numero("φ'"), "c": numero("c'"),
+        "gamma": numero("γ"), "gamma_sat": numero("γ sat"), "phi": numero("φ'"), "phi_cv": numero("φ'cv", help="De estado crítico, para el deslizamiento. Vacío = 3/4·φ'"), "c": numero("c'"),
         "espesor": numero("espesor (m)"), "E": numero("E (MPa)")}))
 
     with st.expander("Materiales, límites, mallas y coeficientes parciales"):
@@ -86,7 +88,7 @@ def _datos(b: Losa, v: int) -> dict:
         num(c[0], "fck (MPa)", "fck", 5.0)
         num(c[1], "fyk (MPa)", "fyk", 100.0)
         num(c[2], "Recubrimiento (mm)", "recubrimiento", 5.0)
-        d["wk_max"] = c[3].selectbox("Abertura de fisura (mm)", [0.2, 0.3, 0.4], [0.2, 0.3, 0.4].index(b.wk_max), key=f"los_wk{v}")
+        d["wk_max"] = c[3].selectbox("Abertura de fisura (mm)", [0.1, 0.2, 0.3, 0.4], [0.1, 0.2, 0.3, 0.4].index(b.wk_max), key=f"los_wk{v}")
         c = st.columns(4)
         num(c[0], "Asiento límite (mm)", "asiento_limite", 5.0)
         num(c[1], "Distorsión límite, 1/…", "distorsion_limite", 50.0)
@@ -99,7 +101,7 @@ def _datos(b: Losa, v: int) -> dict:
             s = q[1].number_input(f"Malla {cara}, separación (mm)", value=a.separacion if a else None, step=25.0, min_value=50.0,
                                   key=f"los_s{k}{v}")
             d[f"base_{cara}"] = {"diametro": fi, "separacion": s} if fi and s else None
-        etiquetas = {"gamma_G": "γG", "gamma_G_fav": "γG favorable", "gamma_Q": "γQ", "gamma_Rv": "γR;v hundimiento",
+        etiquetas = {"gamma_G": "γG", "gamma_G_fav": "γG favorable, terreno", "gamma_G_fav_hormigon": "γG favorable, hormigón", "gamma_Q": "γQ", "gamma_Rv": "γR;v hundimiento",
                      "gamma_Rh": "γR;h deslizamiento", "gamma_c": "γc", "gamma_s": "γs", "alpha_cc": "αcc"}
         g = b.coeficientes.model_dump()
         c = st.columns(4)
@@ -152,7 +154,7 @@ def _mostrar(r: ResultadoLosa) -> None:
 def pagina() -> None:
     st.header("Losa de cimentación")
     st.caption("EN 1997-1 DA-2 con Anejo Nacional español y EN 1992-1-1. Losa rectangular sin huecos sobre terreno elástico, "
-               "situación persistente (sin sismo).")
+               "situación persistente (sin sismo ni situaciones accidentales).")
     v = st.session_state.setdefault("los_v", 0)
     f = st.file_uploader("Abrir una losa guardada (JSON)", type="json", key="los_abrir")
     if f is not None and st.session_state.get("los_fichero") != f.file_id:

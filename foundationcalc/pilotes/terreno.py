@@ -189,7 +189,7 @@ def pesos_pilote(p: Pilotaje) -> tuple[float, float]:
 def bloque(p: Pilotaje, corto: bool) -> tuple[float, float, float]:
     """(Rb, Rs, peso efectivo del terreno y pilotes) del grupo como cimentación única."""
     B, L = sorted(((p.nx - 1) * p.sx + p.D, (p.ny - 1) * p.sy + p.D))
-    zc, zp, zn = p.prof_base, p.prof_base + p.L, prof_neutra(p)
+    zp = p.prof_base + p.L
     sv = tension_efectiva(p, zp)
 
     def q(z):
@@ -202,12 +202,19 @@ def bloque(p: Pilotaje, corto: bool) -> tuple[float, float, float]:
 
     qb = min(_media(q, zp + i * B / 10, zp + (i + 1) * B / 10) for i in range(10))
     # Un estrato más débil dentro de un ancho del grupo bajo la punta manda: se toma el mínimo, no la media.
-    Rs, a = 0.0, max(zc, zn)
+    return (qb * B * L, *fuste_bloque(p, corto))
+
+
+def fuste_bloque(p: Pilotaje, corto: bool) -> tuple[float, float]:
+    """(Rs, peso efectivo del terreno y pilotes) del bloque; no depende de lo que haya bajo la punta."""
+    B, L = sorted(((p.nx - 1) * p.sx + p.D, (p.ny - 1) * p.sy + p.D))
+    zc, zp = p.prof_base, p.prof_base + p.L
+    Rs, a = 0.0, max(zc, prof_neutra(p))
     for _, t, b in capas(p):
         x, y = max(t, a), min(b, zp)
         if y > x:
             Rs += _media(lambda z: tau(p, z, corto), x, y) * (y - x) * 2 * (B + L)
-    return qb * B * L, Rs, (tension_efectiva(p, zp) - tension_efectiva(p, zc)) * B * L
+    return Rs, (tension_efectiva(p, zp) - tension_efectiva(p, zc)) * B * L
 
 
 # ------------------------------------------------------------------ asientos

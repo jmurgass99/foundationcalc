@@ -134,6 +134,11 @@ def _desarrollo(z: Zapata) -> list:
     return [_p("Desarrollo del hundimiento (combinación crítica)", _H2)] + [_p(t) for t in lineas]
 
 
+def descripcion_talud(t) -> str:
+    return (f", a {n(t.berma)} m, " + ("sin altura definida" if t.altura is None else f"de {n(t.altura)} m de altura")
+            + f", hacia {t.lado or 'el lado más desfavorable'}. ")
+
+
 def _zapata(r: Resultado) -> list:
     z, g = r.zapata, r.zapata.coeficientes
     est = ParagraphStyle("e", parent=_H2, textColor=COLOR[r.estado], fontSize=12)
@@ -142,17 +147,17 @@ def _zapata(r: Resultado) -> list:
         f"Pilar {n(z.pilar_x)} × {n(z.pilar_y)} m. Hormigón fck = {n(z.fck, 0)} MPa, acero fyk = {n(z.fyk, 0)} MPa, "
         f"recubrimiento {n(z.recubrimiento, 0)} mm.",
         f"Peso de zapata y relleno: {n(peso(z), 1)} kN. Subpresión en la base: {n(subpresion(z), 1)} kPa.",
-        f"DA-2: γG = {n(g.gamma_G)}/{n(g.gamma_G_fav)}; γQ = {n(g.gamma_Q)}; γR;v = {n(g.gamma_Rv)}; γR;h = {n(g.gamma_Rh)}; "
+        f"DA-2: γG = {n(g.gamma_G)}/{n(g.gamma_G_fav)} (terreno, AN/UNE-EN 1997-1) y {n(g.gamma_G_fav_hormigon)} (hormigón, {'CTE DB SE Tabla 4.1' if g.gamma_G_fav_hormigon == 0.8 else 'valor elegido'}); γQ = {n(g.gamma_Q)}; γR;v = {n(g.gamma_Rv)}; γR;h = {n(g.gamma_Rh)}; "
         f"γc = {n(g.gamma_c)}; γs = {n(g.gamma_s)}. EQU: {n(g.equ_G_dst)}/{n(g.equ_G_stb)}/{n(g.equ_Q_dst)}.")]
     s.append(_p("Terreno", _H2))
-    s.append(_tabla(["Estrato", "Espesor (m)", "γ (kN/m³)", "γsat", "φ' (°)", "c' (kPa)", "cu (kPa)", "E (MPa)"],
-                    [[e.nombre, n(e.espesor), n(e.gamma, 1), n(e.gamma_sat, 1), n(e.phi, 1), n(e.c, 1), n(e.cu, 1), n(e.E, 1)]
-                     for e in z.estratos], [38, 20, 20, 18, 18, 20, 20, 20]))
+    s.append(_tabla(["Estrato", "Espesor (m)", "γ (kN/m³)", "γsat", "φ' (°)", "φ'cv", "c' (kPa)", "cu (kPa)", "E (MPa)"],
+                    [[e.nombre, n(e.espesor), n(e.gamma, 1), n(e.gamma_sat, 1), n(e.phi, 1), n(e.phi_cv, 1), n(e.c, 1), n(e.cu, 1), n(e.E, 1)]
+                     for e in z.estratos], [34, 20, 20, 16, 16, 16, 18, 18, 18]))
     s.append(_p(f"Nivel freático: {'no hay' if z.nivel_freatico is None else n(z.nivel_freatico) + ' m'}. "
                 f"Tensión admisible del estudio: {'no se da' if z.q_adm is None else n(z.q_adm, 0) + ' kPa (bruta)'}. "
                 f"Resistencia característica q_Rk: {'no se da' if z.q_Rk is None else n(z.q_Rk, 0) + ' kPa'}."))
     s.append(_p("Terreno junto a la zapata: " + ("horizontal." if z.talud_frontal is None else
-                f"desciende con β = {n(z.talud_frontal.beta, 1)}°. La estabilidad global no se comprueba aquí. " + ORIGEN_TALUD)))
+                f"desciende con β = {n(z.talud_frontal.beta, 1)}°" + descripcion_talud(z.talud_frontal) + ORIGEN_TALUD)))
     s.append(_p("Esfuerzos en la base del pilar", _H2))
     filas = [[a.nombre, a.tipo, "/".join(n(p, 1) for p in a.psis) if a.tipo == "Q" else "-", a.grupo or "-",
               n(a.N, 1), n(a.Mx, 1), n(a.My, 1), n(a.Vx, 1), n(a.Vy, 1)] for a in z.acciones] or [
@@ -174,10 +179,16 @@ def _zapata(r: Resultado) -> list:
 
 HIPOTESIS = (
     "Zapata rígida con pilar centrado; presiones lineales sin tracciones, también con despegue biaxial.",
-    "Hundimiento por EN 1997-1 Anexo D, sin factores de profundidad, con terreno y base horizontales.",
+    "Hundimiento por EN 1997-1 Anexo D, sin factores de profundidad, con base horizontal. En los estratos que empiezan a más de "
+    "1,5·B, con la carga repartida 2:1 hasta su techo y tensiones netas.",
+    "Estabilidad global solo con talud declarado: Bishop simplificado en deformación plana (DA-3), con la cimentación como carga en su plano de "
+    "apoyo. No se buscan superficies planas ni quebradas.",
+    "Fisuración por cálculo directo de la abertura (§7.3.4) con el recubrimiento real.",
     "No se cuentan el empuje pasivo ni la cohesión efectiva frente al deslizamiento.",
     "El asiento es elástico: no incluye consolidación, fluencia ni la influencia de zapatas vecinas.",
-    "No se comprueban sismo, estabilidad global, zapatas de medianería o esquina, ni la unión pilar-zapata (esperas).",
+    "Las cargas permanentes de distinto origen se mayoran por separado (EN 1990, nota 3 de la Tabla A1.2(B)). Sin origen declarado, van "
+    "con el peso las que solo comprimen en vertical y las demás se toman independientes.",
+    "No se comprueban sismo, situaciones accidentales (EN 1990, 6.11), zapatas de medianería o esquina, ni la unión pilar-zapata (esperas).",
 )
 
 
