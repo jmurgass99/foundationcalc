@@ -31,7 +31,7 @@ class CirculoCritico:
 def bishop(
     xc: np.ndarray, yc: np.ndarray, R: np.ndarray, x_dentro,
     superficie: Funcion, peso: Funcion, resistencia: Funcion, presion: Optional[Funcion] = None,
-    n: int = 50, fuerza: Optional[Funcion] = None, kh: float = 0.0,
+    n: int = 50, fuerza: Optional[Funcion] = None, inercia: Optional[Funcion] = None,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """F de cada círculo (``nan`` si no es válido), con sus abscisas de salida y entrada.
 
@@ -41,7 +41,7 @@ def bishop(
         peso: peso de la columna sobre (x, y_base), más la carga en superficie, kPa.
         resistencia: (c, tan φ) en (x, y_base).
         presion: presión intersticial en (x, y_base); ``None`` = 0.
-        kh: inercia horizontal hacia el lado que desliza, como fracción del peso, aplicada a media altura de cada rebanada.
+        inercia: (fuerza horizontal hacia el lado que desliza, kPa; cota a la que actúa) de la columna sobre (x, y_base).
         fuerza: momento motor de las cargas horizontales entre R, en (xc, yc, R, x_salida, x_entrada), kN/m.
     """
     xc, yc, R = (np.asarray(v, float).reshape(-1, 1) for v in (xc, yc, R))
@@ -72,8 +72,9 @@ def bishop(
     c, t = resistencia(x, y)
     u = presion(x, y) if presion is not None else 0.0
     motor = (W * sen).sum(axis=1, keepdims=True)
-    if kh:
-        motor = motor + kh * (W * (yc - (superficie(x) + y) / 2)).sum(axis=1, keepdims=True) / R
+    if inercia is not None:
+        f, y_f = inercia(x, y)
+        motor = motor + (f * b * (yc - y_f)).sum(axis=1, keepdims=True) / R
     if fuerza is not None:
         motor = motor + fuerza(xc, yc, R, xl, xr)
     ok = ok & (motor > 1e-9) & (b > 1e-6)
@@ -96,7 +97,7 @@ def circulo_critico(
     centro_x: Tuple[float, float], centro_y: Tuple[float, float],
     radio_minimo: Callable[[np.ndarray, np.ndarray], np.ndarray], hondura: float, x_dentro: float,
     superficie: Funcion, peso: Funcion, resistencia: Funcion, presion: Optional[Funcion] = None,
-    puntos: int = 14, refinos: int = 5, fuerza: Optional[Funcion] = None, kh: float = 0.0,
+    puntos: int = 14, refinos: int = 5, fuerza: Optional[Funcion] = None, inercia: Optional[Funcion] = None,
 ) -> Optional[CirculoCritico]:
     """Círculo de menor F.
 
@@ -110,7 +111,7 @@ def circulo_critico(
         ejes = [np.linspace(a, b, puntos) for a, b in rangos]
         X, Y, S = (v.ravel() for v in np.meshgrid(*ejes, indexing="ij"))
         R = radio_minimo(X, Y) + S ** 2 * hondura             # más densidad cerca del radio mínimo
-        F, xl, xr = bishop(X, Y, R, x_dentro, superficie, peso, resistencia, presion, n=100, fuerza=fuerza, kh=kh)
+        F, xl, xr = bishop(X, Y, R, x_dentro, superficie, peso, resistencia, presion, n=100, fuerza=fuerza, inercia=inercia)
         if np.all(np.isnan(F)):
             break
         i = int(np.nanargmin(F))
@@ -123,15 +124,22 @@ def circulo_critico(
     if mejor is None:
         return None
     # La búsqueda usa pocas rebanadas; el valor final, muchas (los escalones de peso del muro lo piden)
-    F, xl, xr = bishop([mejor.xc], [mejor.yc], [mejor.R], x_dentro, superficie, peso, resistencia, presion, n=4000, fuerza=fuerza, kh=kh)
+    F, xl, xr = bishop([mejor.xc], [mejor.yc], [mejor.R], x_dentro, superficie, peso, resistencia, presion, n=4000, fuerza=fuerza, inercia=inercia)
     if np.isnan(F[0]):
         return mejor
     return CirculoCritico(float(F[0]), mejor.xc, mejor.yc, mejor.R, float(xl[0]), float(xr[0]))
 
 
+def cuerda_minima(limites, y_pie: float, y_cor: float, tan: float) -> float:
+    """Cuerda en planta por debajo de la cual una rotura del talud se da por superficial: la décima parte del talud o, si
+    aflora una capa más corta, la mitad de su afloramiento. ``limites``: cotas entre estratos."""
+    cotas = sorted({y_pie, y_cor, *(y for y in limites if y_pie < y < y_cor)})
+    return min(0.1 * (y_cor - y_pie), 0.5 * min(b - a for a, b in zip(cotas, cotas[1:]))) / tan
+
+
 def circulo_por_cuerdas(
     salidas: np.ndarray, entradas: np.ndarray, superficie: Funcion, peso: Funcion, resistencia: Funcion,
-    presion: Optional[Funcion] = None, cuerda_min: float = 0.0, flechas: int = 8, refinos: int = 4, fuerza: Optional[Funcion] = None, kh: float = 0.0,
+    presion: Optional[Funcion] = None, cuerda_min: float = 0.0, flechas: int = 8, refinos: int = 4, fuerza: Optional[Funcion] = None, inercia: Optional[Funcion] = None,
 ) -> Optional[CirculoCritico]:
     """Círculo de menor F entre los que salen y entran en puntos dados de la superficie, y los próximos a los mejores.
 
@@ -151,7 +159,7 @@ def circulo_por_cuerdas(
         R = L * (0.25 + f ** 2) / (2 * f)
         xc = (x1 + x2) / 2 - (y2 - y1) / L * (R - f * L)
         yc = (y1 + y2) / 2 + (x2 - x1) / L * (R - f * L)
-        F, xl, xr = bishop(xc, yc, R, (x1 + x2) / 2, superficie, peso, resistencia, presion, n=n, fuerza=fuerza, kh=kh)
+        F, xl, xr = bishop(xc, yc, R, (x1 + x2) / 2, superficie, peso, resistencia, presion, n=n, fuerza=fuerza, inercia=inercia)
         F = np.where(xr - xl > 0.9 * cuerda_min, F, np.nan)     # el arco puede cortar antes la superficie
         return None if np.all(np.isnan(F)) else (F, x1, x2, f, xc, yc, R, xl, xr)
 

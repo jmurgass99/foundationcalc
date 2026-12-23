@@ -178,7 +178,7 @@ def comprobaciones(m: Muro) -> list[Comprobacion]:
     try:
         r, sit = estabilidad_global(m, sismo=True)
         out.append(_comp(*datos, [(1 / r.F, 1.0, r.F, sit, f"Bishop con fuerzas de inercia, kh = {_n(0.5 * s.ag * s.S, 3)}; centro ({_n(r.xc)}; {_n(r.yc)}), "
-                                  f"R = {_n(r.R)} m; γM = {_n(s.gamma_phi)} y {_n(s.gamma_cu)}; Rd = F con valores de cálculo")], ""))
+                                  f"R = {_n(r.R)} m; γM = {_n(s.gamma_phi)} y {_n(s.gamma_cu)}; Rd = F con valores de cálculo; sin amplificación topográfica: si la hay, inclúyela en S")], ""))
     except FaltaDato as err:
         out.append(_sin(*datos, str(err)))
 

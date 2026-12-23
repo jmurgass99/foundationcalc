@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from foundationcalc.zapatas import Accion, AccionSismica, Estrato, Sismo, TaludFrontal, Zapata, comprobar, dimensionar, memoria_pdf
 from foundationcalc.zapatas.sismo import F_cohesivo, F_granular, anejo_F, combinaciones, inercia
+from foundationcalc.zapatas.talud import Seccion, buscar, carga, estabilidad_global
 
 
 def zap(e=None, sismo=None, **k):
@@ -86,8 +87,43 @@ def test_lo_que_falta_no_se_da_por_bueno():
     assert r["sismo_licuefaccion"].estado.value == "NO COMPROBADO" and r.estado != "CUMPLE"
     r = comprobar(zap(dict(gamma_sat=20), dict(licuefaccion_descartada=True), **agua))
     assert not any(c.clave == "sismo_licuefaccion" for c in r.comprobaciones)
-    r = comprobar(zap(talud_frontal=TaludFrontal(beta=15, altura=3)))
+    r = comprobar(zap(talud_frontal=TaludFrontal(beta=15)))
     assert r["sismo_talud"].estado.value == "NO COMPROBADO"
+
+
+def test_talud_con_sismo_sin_carga():
+    """Talud sin cohesión: F = (tan φ/γφ)·(1 + kv - kh·tan β)/((1 + kv)·tan β + kh), con kh = 0,5·ag·S y el kv peor."""
+    z = zap(talud_frontal=TaludFrontal(beta=20, altura=12, berma=30))
+    c = estabilidad_global(z, 10.0, True, combinaciones(z))[0]
+    kh, tb, kv = .12, math.tan(math.radians(20)), -.06
+    assert c.F == pytest.approx(math.tan(math.radians(34)) / 1.25 * (1 + kv - kh * tb) / ((1 + kv) * tb + kh), rel=.03)
+
+
+def test_talud_con_sismo_es_el_equilibrio_del_circulo():
+    """Bishop por rebanadas escrito aparte: carga sísmica, inercia del terreno, y horizontal de la estructura y de la zapata."""
+    z = zap(talud_frontal=TaludFrontal(beta=20, altura=4, berma=1, lado="+x"), estratos=[Estrato(espesor=30, gamma=19, phi=34, c=5, E=60)])
+    comb, W = combinaciones(z)[0], 150.0
+    s = Seccion(z, "+x")
+    s.kh, s.kv, s.g_phi, s.g_cu = .12, -.06, 1.25, 1.4
+    q = carga(z, comb, "+x", W)
+    q = q._replace(H=q.H + .12 * W / 2.4)
+    r = buscar(s, q, False)
+    b, motor, filas = (r.x_entrada - r.x_salida) / 8000, 0.0, []
+    for i in range(8000):
+        x = r.x_salida + (i + .5) * b
+        y = r.yc - math.sqrt(r.R ** 2 - (x - r.xc) ** 2)
+        techo = -1.2 if 0 <= x <= 2.4 else -min(max(-x - 1, 0) * math.tan(math.radians(20)), 4)
+        g = 19 * max(techo - y, 0) * b
+        w = .94 * g + (q.p * b if q.x0 <= x <= q.x1 else 0)
+        sen, nulo = (x - r.xc) / r.R, 0 <= x <= 2.4 and y > -1.2
+        motor += w * sen + .12 * g * (r.yc - (techo + y) / 2) / r.R
+        filas.append((sen, w, 0 if nulo else math.tan(math.radians(34)) / 1.25, 0 if nulo else 5 * b / 1.25))
+    if r.x_entrada > 1e-6:
+        motor += q.H * (r.yc + 1.2) / r.R
+    F = 1.0
+    for _ in range(60):
+        F = sum((c + w * t) / (math.sqrt(1 - e * e) + e * t / F) for e, w, t, c in filas) / motor
+    assert r.x_entrada > 2.4 and r.F == pytest.approx(F, rel=2e-3)
 
 
 def test_dimensionar_y_memoria():

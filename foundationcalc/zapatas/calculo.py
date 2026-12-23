@@ -321,6 +321,17 @@ def _global(z: Zapata, rigida: bool) -> Comprobacion:
                            f"γM = {_n(z.coeficientes.gamma_M_global)}; Rd = F con valores de cálculo")], "")
 
 
+def _global_sismo(z: Zapata) -> Comprobacion:
+    datos = ("sismo_talud", "Sismo: estabilidad global junto al talud", "EN 1998-5 §4.1.3.3")
+    try:
+        c, comb, lado, sit = talud.estabilidad_global(z, peso(z), True, sismo.combinaciones(z))
+    except talud.FaltaDato as err:
+        return _sin(*datos, str(err))
+    s = z.sismo
+    return _comp(*datos, [(1 / c.F, 1.0, c.F, comb, f"Bishop con fuerzas de inercia, kh = {_n(0.5 * s.ag * s.S, 3)}, talud hacia {lado}, {sit}; centro ({_n(c.xc)}; "
+                           f"{_n(c.yc)}), R = {_n(c.R)} m; γM = {_n(s.gamma_phi)} y {_n(s.gamma_cu)}; sin amplificación topográfica: si la hay, inclúyela en S")], "")
+
+
 def _geotecnia(z: Zapata, elu: list[_Base], car: list[_Base], con_global: bool = True, rigida: bool = True) -> list[Comprobacion]:
     g = z.coeficientes
     out = [_vuelco(z)]
@@ -774,7 +785,7 @@ def _comprobar(z: Zapata, con_global: bool = True) -> Resultado:
     combs = generar(z)
     elu, car, cp = ([_Base(z, c) for c in combs[k]] for k in ("ELU", "ELS-car", "ELS-cp"))
     sis = [_Base(z, c) for c in sismo.combinaciones(z)]
-    comp = _geotecnia(z, elu, car, con_global) + [_asiento(z, car)] + sismo.comprobaciones(z, sis)
+    comp = _geotecnia(z, elu, car, con_global) + [_asiento(z, car)] + sismo.comprobaciones(z, sis) + ([_global_sismo(z)] if z.sismo and z.talud_frontal and con_global else [])
     c2, armados, avisos = _hormigon(z, [_Base(z, c) for c in combs["ELU-hormigon"]] + sis, cp)
     if sis:
         avisos.append(sismo.AVISO)
@@ -846,7 +857,7 @@ def dimensionar(z: Zapata, relacion: Optional[float] = None, paso: float = 0.10,
     if mejor is None:
         raise ValueError(f"ninguna zapata de hasta {L_max:g} m de lado y {h_max:g} m de canto cumple (falla: {motivo or 'geometría'})")
     r = comprobar(mejor)
-    if any(c.clave == "global" and c.estado is Estado.NO_CUMPLE for c in r.comprobaciones):
+    if any(c.clave in ("global", "sismo_talud") and c.estado is Estado.NO_CUMPLE for c in r.comprobaciones):
         raise ValueError(f"la zapata de {_n(mejor.Lx)}×{_n(mejor.Ly)}×{_n(mejor.h)} m cumple todo salvo la estabilidad global junto al talud: "
                          "aléjala del talud o baja el plano de apoyo")
     return r

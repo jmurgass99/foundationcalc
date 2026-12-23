@@ -8,7 +8,7 @@ from typing import Optional
 
 import numpy as np
 
-from ..analysis.global_stability import CirculoCritico, circulo_critico, circulo_por_cuerdas
+from ..analysis.global_stability import CirculoCritico, circulo_critico, circulo_por_cuerdas, cuerda_minima
 from ..analysis.stress import boussinesq_strip_load_dsigma_z
 from ..zapatas.modelo import Estrato
 from .modelo import Muro
@@ -169,14 +169,15 @@ def estabilidad_global(m: Muro, sismo: bool = False) -> tuple[CirculoCritico, st
         for q in sorted(qs):
             for i, (cx, cy, rmin, hondo, x0) in enumerate(zonas):
                 r = circulo_critico(cx, cy, rmin, hondo, x0, s.superficie, lambda x, y: (1 + kv) * s.peso(x, y, q),
-                                    lambda x, y: s.resistencia(x, y, sin_drenaje), s.presion, fuerza=s.corte, kh=kh)
+                                    lambda x, y: s.resistencia(x, y, sin_drenaje), s.presion, fuerza=s.corte,
+                                    inercia=(lambda x, y: (kh * s.peso(x, y, q), (s.superficie(x) + y) / 2)) if kh else None)
                 if r is not None and (mejor is None or r.F < mejor[0].F):
                     mejor = (r, ("sin drenaje" if sin_drenaje else "con drenaje") + (", con sobrecarga" if q else "")
                              + ("" if i < 2 else ", rotura del talud"))
         if t:
             x = s.puntos()
             r = circulo_por_cuerdas(x, x, s.delante, lambda x, y: (1 + kv) * s.peso(x, y), lambda x, y: s.resistencia(x, y, sin_drenaje), s.presion,
-                                    cuerda_min=0.1 * largo, kh=kh)
+                                    cuerda_min=cuerda_minima([lo for _, lo, _ in _limites(m)[:-1]], m.D - t.altura, m.D, math.tan(math.radians(t.beta))), inercia=(lambda x, y: (kh * s.peso(x, y), (s.delante(x) + y) / 2)) if kh else None)
             if r is not None and (mejor is None or r.F < mejor[0].F):
                 mejor = (r, ("sin drenaje" if sin_drenaje else "con drenaje") + ", rotura del talud")
     if mejor is None:

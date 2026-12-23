@@ -23,6 +23,7 @@
   reproducen los valores publicados por el Ministerio de Transportes o, si son menores, con los del CTE. Entra también en la estabilidad global, para la que hace falta su altura.
 - `zapatas`: pilar descentrado (`exc_x`, `exc_y`) para medianería y esquina.
 - `muros`: situación sísmica (`sismo`) según EN 1998-5: Mononobe-Okabe, inercias, deslizamiento, hundimiento, estabilidad global y armado.
+- `zapatas`: estabilidad global junto a un talud también con sismo (EN 1998-5 §4.1.3.3); antes, INCOMPLETO.
 - `zapatas`: situación sísmica (`sismo`) según EN 1998-5: deslizamiento, hundimiento con los Anexos D y F, y armado.
 - `zapatas.centradora`: viga centradora entre una zapata de medianería y otra interior, con su página web y su memoria.
 - `losas`: un perímetro que cruza la losa de lado a lado ya no divide por cero.
@@ -36,6 +37,7 @@
 
 ### Corregido
 
+- Taludes: una capa delgada que aflora se busca siempre; antes se descartaba si el talud era alto y podía dar CUMPLE. **Cambia resultados**.
 - Muros: el peso del alzado de espesor variable se aplica en su centro de gravedad, con el trasdós vertical; antes, en el centro de su base.
 - **Segunda ronda de la auditoría. Cambia resultados**:
   1. `losas`: el momento en la cara del pilar salía corto según la malla (hasta un 17 % en pilares interiores y un 25 % en esquinas); se corrige con una malla fina local.

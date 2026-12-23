@@ -9,11 +9,12 @@ próximo al talud, en la superficie; el talud baja hacia x negativas.
 from __future__ import annotations
 
 import math
+from itertools import product
 from typing import NamedTuple
 
 import numpy as np
 
-from ..analysis.global_stability import CirculoCritico, circulo_critico, circulo_por_cuerdas
+from ..analysis.global_stability import CirculoCritico, circulo_critico, circulo_por_cuerdas, cuerda_minima
 from .combinaciones import Comb, _sumar, _unicas, selecciones
 from .modelo import Zapata
 
@@ -65,6 +66,8 @@ def carga(z: Zapata, c: Comb, lado: str, peso: float) -> Carga:
 class Seccion:
     def __init__(self, z: Zapata, lado: str):
         self.z, self.t = z, z.talud_frontal
+        self.g_phi = self.g_cu = z.coeficientes.gamma_M_global
+        self.kh = self.kv = 0.0
         self.b = z.Lx if LADOS[lado][0] == "x" else z.Ly
         self.tan = math.tan(math.radians(self.t.beta))
         self.limites, techo = [], 0.0
@@ -98,8 +101,15 @@ class Seccion:
 
     def peso(self, x, y, q: Carga):
         """Peso total del terreno sobre (x, y), kPa. En la planta de la cimentación, solo el de debajo, más la carga."""
+        return np.where((x >= q.x0) & (x <= q.x1) & (y <= -self.z.D), q.p, 0.0) + (1 + self.kv) * self._tierras(x, y)
+
+    def inercia(self, x, y):
+        """Fuerza sísmica horizontal del terreno de la columna, kPa, y cota de su centro. La de la carga va en Carga.H."""
+        return self.kh * self._tierras(x, y), (np.where(self._planta(x), -self.z.D, self.superficie(x)) + y) / 2
+
+    def _tierras(self, x, y):
         techo, yw = np.where(self._planta(x), -self.z.D, self.superficie(x)), self.agua(x)
-        W = np.where((x >= q.x0) & (x <= q.x1) & (y <= -self.z.D), q.p, 0.0)
+        W = np.zeros_like(y)
         for e, lo, hi in self.limites:
             a, b = np.maximum(y, lo), np.minimum(techo, hi)
             alto = np.maximum(b - a, 0.0)
@@ -109,7 +119,6 @@ class Seccion:
 
     def resistencia(self, x, y, sin_drenaje: bool):
         """(c, tan φ) de cálculo. Nula en el hueco de la cimentación: no se cuenta con el hormigón ni con el relleno."""
-        g = self.z.coeficientes.gamma_M_global
         c, t = np.zeros_like(y), np.zeros_like(y)
         for e, lo, hi in self.limites:
             zona = (y >= lo) & ((y < hi) | (hi == 0.0))
@@ -117,8 +126,8 @@ class Seccion:
             if not corto and e.phi is None:
                 c, t = np.where(zona, np.nan, c), np.where(zona, np.nan, t)
                 continue
-            c = np.where(zona, (e.cu if corto else e.c) / g, c)
-            t = np.where(zona, 0.0 if corto else math.tan(math.radians(e.phi)) / g, t)
+            c = np.where(zona, e.cu / self.g_cu if corto else e.c / self.g_phi, c)
+            t = np.where(zona, 0.0 if corto else math.tan(math.radians(e.phi)) / self.g_phi, t)
         hueco = self._planta(x) & (y > -self.z.D)
         return np.where(hueco, 0.0, c), np.where(hueco, 0.0, t)
 
@@ -150,7 +159,7 @@ def buscar(s: Seccion, q: Carga, sin_drenaje: bool, rigida: bool = True, **kw) -
         r = circulo_critico(
             (x0 - 1.5 * a, x0 + a), (y0 + 0.02 * a, y0 + 3.0 * a), lambda X, Y: np.hypot(X - x0, Y - y0) + 1e-6, 1.5 * a, x0,
             s.superficie, lambda x, y: s.peso(x, y, q), lambda x, y: s.resistencia(x, y, sin_drenaje), s.presion,
-            fuerza=horizontal if q.p else None, **kw)
+            fuerza=horizontal if q.p else None, inercia=s.inercia if s.kh else None, **kw)
         if r is not None and (mejor is None or r.F < mejor.F):
             mejor = r
     fino = kw.get("refinos", 5) > 2
@@ -158,16 +167,18 @@ def buscar(s: Seccion, q: Carga, sin_drenaje: bool, rigida: bool = True, **kw) -
     detras = s.b + escala * np.array([0.02, 0.1, 0.25, 0.5, 1.0, 1.5])
     r = circulo_por_cuerdas(
         x, detras if q.p else x, s.superficie, lambda x, y: s.peso(x, y, q), lambda x, y: s.resistencia(x, y, sin_drenaje), s.presion,
-        cuerda_min=0.1 * largo, flechas=8 if fino else 6, refinos=4 if fino else 2, fuerza=horizontal if q.p else None)
+        cuerda_min=cuerda_minima([lo for _, lo, _ in s.limites[:-1]], -t.altura, 0.0, s.tan), flechas=8 if fino else 6, refinos=4 if fino else 2, fuerza=horizontal if q.p else None, inercia=s.inercia if s.kh else None)
     if r is not None and (mejor is None or r.F < mejor.F):
         mejor = r
     return mejor
 
 
-def estabilidad_global(z: Zapata, peso: float, rigida: bool = True) -> tuple[CirculoCritico, str, str, str]:
+def estabilidad_global(z: Zapata, peso: float, rigida: bool = True, sismicas: list[Comb] | None = None) -> tuple[CirculoCritico, str, str, str]:
     """(círculo, combinación, lado del talud, situación) más desfavorables. ``peso``: característico de cimentación y relleno.
 
     F es resistencia de cálculo entre efecto de cálculo: cumple con F ≥ 1.
+    ``sismicas``: combinaciones sísmicas. Con ellas, inercia del terreno y del peso propio con kh = 0,5·a_g·S y kv = ±kh/2
+    (EN 1998-5 §4.1.3.3) y materiales de z.sismo.
     """
     t = z.talud_frontal
     if t.altura is None:
@@ -179,12 +190,20 @@ def estabilidad_global(z: Zapata, peso: float, rigida: bool = True) -> tuple[Cir
         techo += e.espesor
     situaciones = [False] + ([True] if any(e.cu is not None for e in z.estratos) else [])
     casos = {}
-    for lado in ([t.lado] if t.lado else LADOS):
+    combs = combinaciones_global(z) if sismicas is None else sismicas
+    kh = 0.0 if sismicas is None else 0.5 * z.sismo.ag * z.sismo.S
+    for lado, kv in product([t.lado] if t.lado else LADOS, (kh / 2, -kh / 2) if kh else (0.0,)):
         s = Seccion(z, lado)
-        cargas = [(carga(z, c, lado, peso), c.nombre) for c in combinaciones_global(z)] + [(Carga(0.0, 0.0, 0.0, 0.0), "sin la carga")]
+        s.kh, s.kv = kh, kv
+        if kh:
+            s.g_phi, s.g_cu = z.sismo.gamma_phi, z.sismo.gamma_cu
+        cargas = [(carga(z, c, lado, peso), c.nombre) for c in combs] + [(Carga(0.0, 0.0, 0.0, 0.0), "sin la carga")]
+        if kh:                                                  # inercia de la zapata y del relleno que lleva encima
+            largo = z.Ly if LADOS[lado][0] == "x" else z.Lx
+            cargas = [(q._replace(H=q.H + kh * peso / largo) if q.p else q, nombre) for q, nombre in cargas]
         for q, nombre in cargas:
             for sin in situaciones:
-                casos.setdefault((s.b, sin, *(round(v, 6) for v in q)), (s, q, sin, nombre, lado))
+                casos.setdefault((s.b, kv, sin, *(round(v, 6) for v in q)), (s, q, sin, nombre, lado))
     # Tanteo con malla gruesa de todos los casos; los tres peores se afinan
     tanteo = [(r.F, i, c) for i, c in enumerate(casos.values()) if (r := buscar(*c[:3], rigida, puntos=8, refinos=2)) is not None]
     mejor = None

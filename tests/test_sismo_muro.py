@@ -8,6 +8,7 @@ empuje, que allí es H/3 entero y aquí H/2 para el incremento sísmico, como pi
 """
 import math
 
+import numpy as np
 import pytest
 
 from foundationcalc.analysis.global_stability import circulo_por_cuerdas
@@ -96,7 +97,7 @@ def test_talud_indefinido_con_sismo(kh):
     import numpy as np
     sup = lambda x: np.clip(np.asarray(x, float), 0, 40) * math.tan(b)
     r = circulo_por_cuerdas(np.linspace(2, 30, 15), np.linspace(6, 38, 17), sup, lambda x, y: g * np.maximum(sup(x) - y, 0),
-                            lambda x, y: (np.zeros_like(y), np.full_like(y, math.tan(f))), lambda x, y: np.zeros_like(y), cuerda_min=4.0, kh=kh)
+                            lambda x, y: (np.zeros_like(y), np.full_like(y, math.tan(f))), lambda x, y: np.zeros_like(y), cuerda_min=4.0, inercia=lambda x, y: (kh * g * np.maximum(sup(x) - y, 0), (sup(x) + y) / 2))
     assert r.F == pytest.approx(math.tan(f) * (1 - kh * math.tan(b)) / (math.tan(b) + kh), rel=0.03)
 
 

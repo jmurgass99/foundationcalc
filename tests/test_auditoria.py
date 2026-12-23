@@ -9,7 +9,7 @@ from foundationcalc.analysis.global_stability import bishop
 from foundationcalc.crack_width_ec2 import CrackWidthInput, crack_width_EC2
 from foundationcalc.losas import Losa, comprobar_losa
 from foundationcalc.losas.modelo import Apoyo, CargaApoyo, Hipotesis
-from foundationcalc.muros import Muro, comprobar_muro
+from foundationcalc.muros import Muro, SismoMuro, comprobar_muro
 from foundationcalc.muros.calculo import _Disenador
 from foundationcalc.muros.terreno import Seccion
 from foundationcalc.muros.terreno import estabilidad_global as global_muro
@@ -366,3 +366,37 @@ def test_19_el_talud_corta_el_nivel_freatico_en_muros():
     s, x = Seccion(m), np.array([-15.0])
     assert s.agua(x) == pytest.approx(s.superficie(x))           # antes quedaba 2,6 m por encima, sin contar su peso
     assert global_muro(m)[0].F > 0.6
+
+
+@pytest.mark.parametrize("altura", [5, 12, 25])
+def test_20_la_capa_delgada_no_depende_de_la_altura_del_talud(altura):
+    """Capa de 0,8 m sin cohesión y mojada que aflora con β = 12°. Talud indefinido con u = γw·h: 0,80; el tramo es corto
+    y los extremos lo sujetan un poco."""
+    capas = [Estrato(nombre="A", espesor=3, gamma=20, gamma_sat=21, phi=36, c=20), Estrato(nombre="B", espesor=.8, gamma=19, gamma_sat=20, phi=34),
+             Estrato(nombre="C", espesor=60, gamma=20, gamma_sat=21, phi=36, c=20)]
+    z = Zapata(Lx=2, Ly=2, h=.6, D=1.5, pilar_x=.4, pilar_y=.4, estratos=capas, nivel_freatico=2.5, acciones=[Accion(nombre="G", tipo="G", N=600)],
+               talud_frontal=TaludFrontal(beta=12, altura=altura, berma=2, lado="+x"))
+    m = Muro(H=3, e_coronacion=.3, e_base=.4, puntera=.8, talon=2, canto=.5, tierras_puntera=.5, freatico_bajo_base=1.5,
+             relleno=Estrato(espesor=5, gamma=19, gamma_sat=20, phi=30), estratos=capas, talud_frontal=TaludFrontal(beta=12, altura=altura, berma=2))
+    assert 0.78 < talud.estabilidad_global(z, 150.0)[0].F < 0.90
+    assert 0.78 < global_muro(m)[0].F < 0.90
+
+
+def test_21_la_inercia_del_muro_no_lleva_kv():
+    """EN 1998-5 §4.1.3.3: FH = 0,5·α·S·W, sin (1 + kv). Bishop por rebanadas aparte, en el círculo que da el programa."""
+    m = Muro(H=3, e_coronacion=.3, e_base=.4, puntera=.8, talon=2, canto=.5, tierras_puntera=.5, relleno=Estrato(espesor=5, gamma=19, phi=30),
+             estratos=[Estrato(espesor=60, gamma=19, phi=36, c=1)], talud_frontal=TaludFrontal(beta=20, altura=12, berma=12), sismo=SismoMuro(ag=1 / 3, S=1.2))
+    r, sit = global_muro(m, sismo=True)
+    assert "rotura del talud" in sit and r.x_entrada <= 0
+    b, x = (r.x_entrada - r.x_salida) / 8000, r.x_salida + (np.arange(8000) + .5) * (r.x_entrada - r.x_salida) / 8000
+    y = r.yc - np.sqrt(r.R ** 2 - (x - r.xc) ** 2)
+    sup = 1.0 - np.clip((-x - 12) * math.tan(math.radians(20)), 0, 12)
+    W, sen = 19 * (sup - y) * b, (x - r.xc) / r.R
+    F = []
+    for kv in (.1, -.1):
+        motor, f = ((1 + kv) * W * sen + .2 * W * (r.yc - (sup + y) / 2) / r.R).sum(), 1.0
+        t = math.tan(math.radians(36)) / 1.25
+        for _ in range(60):
+            f = ((b / 1.25 + (1 + kv) * W * t) / (np.sqrt(1 - sen ** 2) + sen * t / f)).sum() / motor
+        F.append(f)
+    assert r.F == pytest.approx(min(F), rel=5e-3)

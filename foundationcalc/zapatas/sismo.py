@@ -176,8 +176,6 @@ def comprobaciones(z: Zapata, bases: list["_Base"]) -> list[Comprobacion]:
         if malos:
             out.append(ca._sin("sismo_licuefaccion", "Sismo: licuefacción", "EN 1998-5 §4.1.4",
                                f"Hay terreno bajo el agua sin cu ({', '.join(malos)}). Estúdiala aparte y márcala como descartada si procede."))
-    if z.talud_frontal:
-        out.append(ca._sin("sismo_talud", "Sismo: estabilidad del talud", "EN 1998-5 §4.1.3", "La estabilidad global solo se calcula sin sismo."))
     return out
 
 
