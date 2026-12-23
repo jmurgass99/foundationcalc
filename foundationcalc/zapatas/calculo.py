@@ -21,7 +21,7 @@ from ..design.punching_shear import beta_con_momento, punching_shear_check
 from ..design.reinforcement import anchorage_length_ec2
 from . import fisura
 from . import presiones as pr
-from . import talud
+from . import sismo, talud
 from .combinaciones import Comb, generar, selecciones
 from .modelo import Armado, ArmadoCalculado, Comprobacion, Estado, Estrato, Resultado, Zapata
 
@@ -773,8 +773,11 @@ def comprobar(z: Zapata) -> Resultado:
 def _comprobar(z: Zapata, con_global: bool = True) -> Resultado:
     combs = generar(z)
     elu, car, cp = ([_Base(z, c) for c in combs[k]] for k in ("ELU", "ELS-car", "ELS-cp"))
-    comp = _geotecnia(z, elu, car, con_global) + [_asiento(z, car)]
-    c2, armados, avisos = _hormigon(z, [_Base(z, c) for c in combs["ELU-hormigon"]], cp)
+    sis = [_Base(z, c) for c in sismo.combinaciones(z)]
+    comp = _geotecnia(z, elu, car, con_global) + [_asiento(z, car)] + sismo.comprobaciones(z, sis)
+    c2, armados, avisos = _hormigon(z, [_Base(z, c) for c in combs["ELU-hormigon"]] + sis, cp)
+    if sis:
+        avisos.append(sismo.AVISO)
     avisos += avisos_terreno(z)
     vuelo_max = max((z.Lx - z.pilar_x) / 2 + abs(z.exc_x), (z.Ly - z.pilar_y) / 2 + abs(z.exc_y))
     if vuelo_max > 3 * z.h:
@@ -788,7 +791,7 @@ def _comprobar(z: Zapata, con_global: bool = True) -> Resultado:
         avisos.append("Hay varios estratos bajo la zapata: el hundimiento se comprueba con cada uno como si fuera "
                       "homogéneo desde la base y se toma el peor, lo que queda del lado de la seguridad.")
     return Resultado(zapata=z, comprobaciones=comp + c2, armados=armados, avisos=avisos,
-                     n_combinaciones=sum(len(v) for k, v in combs.items() if k != "ELU-hormigon"))
+                     n_combinaciones=sum(len(v) for k, v in combs.items() if k != "ELU-hormigon") + len(sis))
 
 
 def dimensionar(z: Zapata, relacion: Optional[float] = None, paso: float = 0.10, L_max: float = 8.0,
@@ -804,6 +807,7 @@ def dimensionar(z: Zapata, relacion: Optional[float] = None, paso: float = 0.10,
     vol = math.inf
     motivo = ""
     combs = generar(z)
+    c_sis = sismo.combinaciones(z)
     borde = {k: (L / 2 - abs(e), math.copysign(1, e) if e else 0.0) for k, L, e in (("exc_x", z.Lx, z.exc_x), ("exc_y", z.Ly, z.exc_y))}
     n_h = int(round((h_max - h_min) / 0.05)) + 1
     for i in range(n_h):
@@ -823,7 +827,7 @@ def dimensionar(z: Zapata, relacion: Optional[float] = None, paso: float = 0.10,
                 continue
             t = z.model_copy(update=dict(Lx=Lx, Ly=Ly, h=h, **exc))
             elu, car = ([_Base(t, c) for c in combs[k]] for k in ("ELU", "ELS-car"))
-            geo = _geotecnia(t, elu, car, False) + [_asiento(t, car)]
+            geo = _geotecnia(t, elu, car, False) + [_asiento(t, car)] + sismo.comprobaciones(t, [_Base(t, c) for c in c_sis])
             falla = [c for c in geo if c.estado is Estado.NO_CUMPLE]
             if falla:
                 motivo = falla[0].nombre

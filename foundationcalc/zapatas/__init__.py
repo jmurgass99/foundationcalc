@@ -5,11 +5,11 @@ from .centradora import Centradora, ResultadoCentradora
 from .entrada import calcular_lote, cargar, guardar, leer_csv, tabla_lote
 from .memoria import memoria_centradora_pdf, memoria_pdf
 from .modelo import (
-    PSI, Accion, Armado, ArmadoCalculado, Coeficientes, CombinacionDirecta, Comprobacion, Estado, Estrato, TaludFrontal, Resultado, Zapata,
+    PSI, Accion, AccionSismica, Armado, ArmadoCalculado, Coeficientes, CombinacionDirecta, Comprobacion, Estado, Estrato, TaludFrontal, Resultado, Sismo, Zapata,
 )
 
 __all__ = [
-    "Centradora", "ResultadoCentradora", "memoria_centradora_pdf", "PSI", "Accion", "Armado", "ArmadoCalculado", "Coeficientes", "CombinacionDirecta", "Comprobacion", "Estado",
+    "Centradora", "ResultadoCentradora", "memoria_centradora_pdf", "PSI", "Accion", "AccionSismica", "Sismo", "Armado", "ArmadoCalculado", "Coeficientes", "CombinacionDirecta", "Comprobacion", "Estado",
     "Estrato", "TaludFrontal", "Resultado", "Zapata", "calcular_lote", "cargar", "comprobar", "dimensionar",
     "guardar", "leer_csv", "memoria_pdf", "tabla_lote",
 ]

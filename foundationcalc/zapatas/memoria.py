@@ -164,6 +164,12 @@ def _zapata(r: Resultado) -> list:
         [c.nombre, c.tipo, "-", "-", n(c.N, 1), n(c.Mx, 1), n(c.My, 1), n(c.Vx, 1), n(c.Vy, 1)] for c in z.combinaciones]
     s.append(_tabla(["Nombre", "Tipo", "ψ0/ψ1/ψ2", "Grupo", "N (kN)", "Mx (kN·m)", "My (kN·m)", "Vx (kN)", "Vy (kN)"],
                     filas, [34, 16, 22, 18, 18, 18, 18, 15, 15]))
+    if z.sismo:
+        q = z.sismo
+        s.append(_p(f"Sismo: ag/g = {n(q.ag, 3)}, S = {n(q.S)}, γφ' = {n(q.gamma_phi)}, γcu = {n(q.gamma_cu)}, sobrerresistencia {n(q.sobrerresistencia)}. "
+                    + ("Esfuerzos sísmicos, con los dos signos." if q.acciones else "Combinaciones sísmicas completas.")))
+        s.append(_tabla(["Nombre", "N (kN)", "Mx (kN·m)", "My (kN·m)", "Vx (kN)", "Vy (kN)"],
+                        [[a.nombre, *(n(getattr(a, k), 1) for k in ("N", "Mx", "My", "Vx", "Vy"))] for a in q.acciones or q.combinaciones], [54, 24, 24, 24, 24, 24]))
     s.append(_p(f"Comprobaciones ({r.n_combinaciones} combinaciones)", _H2))
     s.append(_tabla_comprobaciones(r.comprobaciones))
     s.append(KeepTogether([_p("Armado", _H2), _tabla(
@@ -190,7 +196,7 @@ HIPOTESIS = (
     "El asiento es elástico: no incluye consolidación, fluencia ni la influencia de zapatas vecinas.",
     "Las cargas permanentes de distinto origen se mayoran por separado (EN 1990, nota 3 de la Tabla A1.2(B)). Sin origen declarado, van "
     "con el peso las que solo comprimen en vertical y las demás se toman independientes.",
-    "No se comprueban sismo, situaciones accidentales (EN 1990, 6.11) ni la unión pilar-zapata (esperas).",
+    "El sismo solo se comprueba si se dan sus esfuerzos. No se comprueban situaciones accidentales (EN 1990, 6.11) ni la unión pilar-zapata (esperas).",
 )
 
 

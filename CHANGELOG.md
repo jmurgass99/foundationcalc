@@ -22,6 +22,7 @@
 - `talud_frontal` en `zapatas`, `muros` y `losas`: terreno descendente junto a la cimentación. Reduce el hundimiento con factores que
   reproducen los valores publicados por el Ministerio de Transportes o, si son menores, con los del CTE. Entra también en la estabilidad global, para la que hace falta su altura.
 - `zapatas`: pilar descentrado (`exc_x`, `exc_y`) para medianería y esquina.
+- `zapatas`: situación sísmica (`sismo`) según EN 1998-5: deslizamiento, hundimiento con los Anexos D y F, y armado.
 - `zapatas.centradora`: viga centradora entre una zapata de medianería y otra interior, con su página web y su memoria.
 - `losas`: un perímetro que cruza la losa de lado a lado ya no divide por cero.
 - Estabilidad global de `zapatas` y `losas` junto a un talud (Bishop, DA-3), con la carga de la cimentación en la coronación.

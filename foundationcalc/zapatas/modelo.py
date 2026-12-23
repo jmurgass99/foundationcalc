@@ -155,6 +155,34 @@ class TaludFrontal(_Base):
         return self.beta if self.xi is None else self.xi
 
 
+class AccionSismica(Esfuerzos):
+    """Esfuerzos de cálculo del sismo solo (AEd), sin las cargas gravitatorias. Se toman con los dos signos, todas las componentes a la vez."""
+
+    nombre: str
+
+
+class Sismo(_Base):
+    """Situación sísmica, EN 1998-5. Los esfuerzos salen del análisis de la estructura."""
+
+    norma: Literal["EN 1998-5"] = Field("EN 1998-5", description="Preparado para añadir otras")
+    ag: float = Field(..., gt=0, lt=1, description="a_g/g: aceleración de cálculo en roca, con el factor de importancia")
+    S: float = Field(..., ge=1, le=2, description="Coeficiente de suelo")
+    acciones: list[AccionSismica] = Field(default_factory=list, description="AEd en la base del pilar; se combinan con G + ψ2·Q")
+    combinaciones: list[AccionSismica] = Field(default_factory=list, description="O las combinaciones sísmicas completas, con lo gravitatorio y su signo")
+    sobrerresistencia: float = Field(1.0, ge=1, description="Multiplica las acciones sísmicas: γRd·Ω de EN 1998-1 §4.4.2.6, si no está ya incluido")
+    terreno: Optional[Literal["arena_media_densa", "arena_suelta_seca", "arena_suelta_saturada", "arcilla_no_sensible", "arcilla_sensible"]] = Field(
+        None, description="Para el γRd del Anexo F; vacío = ese anejo queda sin comprobar")
+    licuefaccion_descartada: bool = Field(False, description="True si un estudio la ha descartado")
+    gamma_phi: float = Field(1.25, ge=1, description="De tan φ' y c', valor recomendado de EN 1998-5 §3.1")
+    gamma_cu: float = Field(1.40, ge=1, description="De cu, valor recomendado de EN 1998-5 §3.1")
+
+    @model_validator(mode="after")
+    def _una(self):
+        if bool(self.acciones) == bool(self.combinaciones):
+            raise ValueError("en el sismo, da acciones sísmicas o combinaciones completas: una de las dos")
+        return self
+
+
 class Armado(_Base):
     diametro: float = Field(..., gt=0)
     separacion: float = Field(..., gt=0)
@@ -193,6 +221,7 @@ class Zapata(_Base):
     hormigonada_in_situ: bool = Field(True, description="True: δ = φ'cv, o 3/4 φ' si no se conoce. False (prefabricada lisa): 2/3 de eso")
     asiento_limite: float = Field(25.0, gt=0, description="mm")
     wk_max: Literal[0.1, 0.2, 0.3, 0.4] = Field(0.3, description="mm; 0,1 en ambientes XS3, XA2 y XA3 (Anejo español)")
+    sismo: Optional[Sismo] = Field(None, description="Vacío = no se comprueba la situación sísmica")
     armado_x: Optional[Armado] = Field(None, description="Barras paralelas a X; vacío = lo elige el programa")
     armado_y: Optional[Armado] = None
     coeficientes: Coeficientes = Field(default_factory=Coeficientes)
@@ -207,6 +236,8 @@ class Zapata(_Base):
             raise ValueError("da acciones características o combinaciones ya mayoradas: una de las dos, no ambas")
         if self.acciones and not any(a.tipo == "G" for a in self.acciones):
             raise ValueError("falta la acción permanente (tipo G)")
+        if self.sismo and self.sismo.acciones and self.combinaciones:
+            raise ValueError("con combinaciones ya mayoradas, el sismo tiene que venir también en combinaciones completas")
         nombres = [a.nombre for a in self.acciones]
         if len(set(nombres)) != len(nombres):
             raise ValueError("hay acciones con el nombre repetido")

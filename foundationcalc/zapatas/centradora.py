@@ -74,6 +74,8 @@ class Centradora(_Base):
         m, i = self.medianera, self.interior
         if m.combinaciones or i.combinaciones:
             raise ValueError("la viga centradora necesita acciones características, no combinaciones ya mayoradas")
+        if m.sismo or i.sismo:
+            raise ValueError("la viga centradora no se calcula con sismo")
         if not self.exc(m):
             raise ValueError("el pilar de la zapata de medianería no está descentrado en la dirección de la viga")
         if self.c2 - self.lado(i) / 2 <= self.e + self.lado(m) / 2:

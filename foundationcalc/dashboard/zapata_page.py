@@ -6,7 +6,7 @@ import pandas as pd
 import streamlit as st
 from pydantic import ValidationError
 
-from foundationcalc.zapatas import PSI, Coeficientes, Resultado, Zapata, comprobar, dimensionar, memoria_pdf
+from foundationcalc.zapatas import PSI, AccionSismica, Coeficientes, Resultado, Zapata, comprobar, dimensionar, memoria_pdf
 from foundationcalc.zapatas.__main__ import _ejemplo
 from foundationcalc.zapatas.entrada import PLANTILLA_CSV, calcular_lote, tabla_a_csv, tabla_lote
 
@@ -50,6 +50,34 @@ def talud_frontal(st, num, base, clave: str, muro: bool = False) -> dict | None:
             lados = [None, "+x", "-x", "+y", "-y"]
             d["lado"] = c[2].selectbox("Lado hacia el que baja", lados, lados.index(base.lado if base else None), key=f"tal_lado{clave}",
                                        format_func=lambda x: x.upper() if x else "El más desfavorable")
+        return d
+
+
+_TERRENOS = {None: "Sin definir", "arena_media_densa": "Arena media a densa", "arena_suelta_seca": "Arena suelta seca",
+             "arena_suelta_saturada": "Arena suelta saturada", "arcilla_no_sensible": "Arcilla no sensible", "arcilla_sensible": "Arcilla sensible"}
+
+
+def _sismo(num, base, v: int) -> dict | None:
+    with st.expander("Sismo (EN 1998-5)", expanded=base is not None):
+        if not st.checkbox("Comprobar la situación sísmica", base is not None, key=f"sis_si{v}"):
+            return None
+        st.caption("Comprobación voluntaria: no sustituye a la de la norma sismorresistente vigente en España (NCSE-02 en edificación).")
+        c = st.columns(4)
+        d = {"ag": num(c[0], "a_g/g, con el factor de importancia", base.ag if base else 0.1, 0.01),
+             "S": num(c[1], "Coeficiente de suelo S", base.S if base else 1.2, 0.05),
+             "sobrerresistencia": num(c[2], "Sobrerresistencia γRd·Ω", base.sobrerresistencia if base else 1.0, 0.1,
+                                      help="EN 1998-1 §4.4.2.6. Déjalo en 1 si los esfuerzos ya la incluyen")}
+        ts = list(_TERRENOS)
+        d["terreno"] = c[3].selectbox("Terreno (Anexo F, Tabla F.2)", ts, ts.index(base.terreno if base else None), format_func=_TERRENOS.get, key=f"sis_t{v}")
+        completas = bool(base and base.combinaciones)
+        st.markdown("Combinaciones sísmicas completas" if completas else "Esfuerzos de cálculo del sismo solo, en la base del pilar. Se toman con los dos signos.")
+        cols = ["nombre", *_ESFUERZOS]
+        filas = (base.combinaciones or base.acciones) if base else [AccionSismica(nombre="Ex", My=50, Vx=40), AccionSismica(nombre="Ey", Mx=50, Vy=40)]
+        t = pd.DataFrame([a.model_dump() for a in filas], columns=cols).astype({k: float for k in _ESFUERZOS})
+        d["combinaciones" if completas else "acciones"] = _filas(st.data_editor(t, num_rows="dynamic", width="stretch", key=f"sis_acc{v}"))
+        d["licuefaccion_descartada"] = st.checkbox("Un estudio ha descartado la licuefacción", bool(base and base.licuefaccion_descartada), key=f"sis_l{v}")
+        if base:
+            d.update(gamma_phi=base.gamma_phi, gamma_cu=base.gamma_cu)
         return d
 
 
@@ -104,6 +132,7 @@ def _datos(base: Zapata, v: int) -> dict:
             f["psi"] = psi[f["nombre"]]
 
     d["talud_frontal"] = talud_frontal(st, num, base.talud_frontal, str(v))
+    d["sismo"] = _sismo(num, base.sismo, v)
     with st.expander("Materiales, límites y coeficientes parciales"):
         c = st.columns(4)
         d["fck"] = num(c[0], "fck (MPa)", base.fck, 5.0)
@@ -212,7 +241,7 @@ def _lote() -> None:
 
 def pagina() -> None:
     st.header("Zapata aislada")
-    st.caption("EN 1997-1 DA-2 con Anejo Nacional español y EN 1992-1-1. Situación persistente (sin sismo ni situaciones accidentales).")
+    st.caption("EN 1997-1 DA-2 con Anejo Nacional español y EN 1992-1-1. Situación persistente y, si das sus esfuerzos, sísmica.")
     f = st.file_uploader("Abrir proyecto (JSON)", type="json")
     if f is not None and st.session_state.get("zapata_fichero") != f.file_id:
         try:
