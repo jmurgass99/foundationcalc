@@ -145,8 +145,8 @@ def _asiento(m: Muro) -> list[Comprobacion]:
 class _Banda:
     """Sección de 1 m de ancho con su armadura de tracción."""
 
-    def __init__(self, m: Muro, h: float, rec: float, cruzada: float, M: float, V: float, M_cp: float):
-        self.m, self.h, self.rec, self.cruzada = m, h, rec, cruzada
+    def __init__(self, m: Muro, h: float, rec: float, cruzada: float, M: float, V: float, M_cp: float, alzado: bool = False):
+        self.m, self.h, self.rec, self.cruzada, self.alzado = m, h, rec, cruzada, alzado
         self.M, self.V, self.M_cp = M, V, M_cp           # kN·m/m, kN/m, kN·m/m
 
     def d(self, phi: float) -> float:
@@ -164,8 +164,12 @@ class _Banda:
         """mm²/m: EN 1992-1-1 §9.2.1.1 y no fragilidad W·fctm,fl/(z·fyd) del Código Estructural."""
         fctm = 0.30 * self.m.fck ** (2 / 3)
         fl = max(1.6 - self.h, 1.0) * fctm
-        return max(0.26 * fctm / self.m.fyk * d * 1e6, 0.0013 * d * 1e6,
-                   self.h ** 2 / 6 * 1e9 * fl / (0.9 * d * 1e3 * self.fyd))
+        minimo = max(0.26 * fctm / self.m.fyk * d * 1e6, 0.0013 * d * 1e6,
+                     self.h ** 2 / 6 * 1e9 * fl / (0.9 * d * 1e3 * self.fyd))
+        if self.alzado:
+            # Cara traccionada: 60 % del 2 por mil (Código Estructural, A19 9.6.2) y 0,04·Ac·fcd/fyd (AN 9.6.2)
+            minimo = max(minimo, 0.0012 * self.h * 1e6, 0.04 * self.h * 1e6 * self.fcd / self.fyd)
+        return minimo
 
     def as_flexion(self, d: float) -> float:
         mu = self.M / (d ** 2 * self.fcd * 1e3)
@@ -256,7 +260,7 @@ def _hormigon(m: Muro) -> tuple[list[Comprobacion], list[ArmadoMuro]]:
     a_sup = (min(m.talon, m.puntera + m.e_base) * 1e3 - rz, vert, m.canto * 1e3 - rz <= 250)
     a_inf = (max(m.puntera, 0.0) * 1e3 - rz, vert, True)
     bandas = [
-        ("alzado", "Alzado, vertical trasdós", _Banda(m, m.e_base, m.recubrimiento, DIAM_REPARTO, M_alz, V_alz, M_alz_cp),
+        ("alzado", "Alzado, vertical trasdós", _Banda(m, m.e_base, m.recubrimiento, DIAM_REPARTO, M_alz, V_alz, M_alz_cp, True),
          a_alz, m.armado_alzado, "en el arranque del alzado"),
         ("superior", "Zapata, transversal superior", _Banda(m, m.canto, rz, 0.0, sup, V_tal, sup_cp),
          a_sup, m.armado_superior, "talón, en la cara del alzado"),
@@ -283,7 +287,7 @@ def _hormigon(m: Muro) -> tuple[list[Comprobacion], list[ArmadoMuro]]:
                               As_nec=max(minimo, nec) if math.isfinite(nec) else minimo, d=dd, nota=nota))
         t, MRd, VRd = arm[-1].texto, b.MRd(As, dd), b.VRd(As, dd)
         comp.append(_comp(f"flexion_{k}", f"Flexión: {nombre}", f"{norma} §6.1", [(b.M / MRd, b.M, MRd, "", f"{t}; {donde}")], "kN·m/m"))
-        comp.append(_comp(f"cuantia_{k}", f"Cuantía mínima: {nombre}", f"{norma} §9.2.1.1",
+        comp.append(_comp(f"cuantia_{k}", f"Cuantía mínima: {nombre}", f"{norma} §{'9.6.2' if b.alzado else '9.2.1.1'}",
                           [(minimo / As, minimo / 100, As / 100, "", "Ed = mínima, Rd = dispuesta")], "cm²/m"))
         comp.append(_comp(f"cortante_{k}", f"Cortante: {nombre}", f"{norma} §6.2.2",
                           [(b.V / VRd, b.V, VRd, "", f"sin cercos; {donde}")], "kN/m"))
@@ -294,9 +298,9 @@ def _hormigon(m: Muro) -> tuple[list[Comprobacion], list[ArmadoMuro]]:
                           [(u, l_nec, l_disp, "", "con patilla" if patilla else "prolongación recta")], "mm"))
     Ac = m.e_base * 1e6
     As_v = arm[0].As
-    horiz = max(m.cuantia_horizontal * Ac, 0.001 * Ac, 0.25 * As_v) / 2
+    horiz = max(m.rho_horizontal * Ac, 0.001 * Ac, 0.25 * As_v) / 2
     arm.append(_reparto("Alzado, vertical intradós", 0.001 * Ac, "mínima, §9.6.2"))
-    arm.append(_reparto("Alzado, horizontal en cada cara", horiz, f"cuantía total {_n(m.cuantia_horizontal * 1000, 1)} por mil"))
+    arm.append(_reparto("Alzado, horizontal en cada cara", horiz, f"cuantía total {_n(m.rho_horizontal * 1000, 1)} por mil, AN 9.6.3"))
     for a in arm[1:len(bandas)]:
         arm.append(_reparto(a.posicion.replace("transversal", "longitudinal"), 0.2 * a.As, "20 % de la transversal"))
     return comp, arm

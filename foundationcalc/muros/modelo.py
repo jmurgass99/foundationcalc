@@ -60,8 +60,9 @@ class Muro(_Base):
     recubrimiento_zapata: float = Field(50.0, ge=20, description="mm; 70 si se hormigona contra el terreno")
     gamma_hormigon: float = Field(25.0, gt=0)
     wk_max: Literal[0.2, 0.3, 0.4] = 0.3
-    cuantia_horizontal: float = Field(
-        0.0032, ge=0.001, le=0.02, description="Horizontal del alzado, total de las dos caras (EHE-08 Tabla 42.3.5, B 500 S)")
+    cuantia_horizontal: Optional[float] = Field(
+        None, ge=0.001, le=0.02, description="Horizontal del alzado, total de las dos caras. Vacío: 3,2 por mil con B 500 y "
+                                             "4 por mil con menos límite elástico (AN/UNE-EN 1992-1-1, 9.6.3)")
     asiento_limite: float = Field(50.0, gt=0, description="mm")
     giro_limite: float = Field(1 / 300, gt=0, description="Asiento diferencial entre puntera y talón, dividido por B")
     armado_alzado: Optional[Armado] = Field(None, description="Vacío = lo elige el programa")
@@ -78,6 +79,10 @@ class Muro(_Base):
     def D(self) -> float:
         """Profundidad del plano de apoyo bajo el terreno de delante."""
         return self.canto + self.tierras_puntera
+
+    @property
+    def rho_horizontal(self) -> float:
+        return self.cuantia_horizontal or (0.0032 if self.fyk >= 500 else 0.0040)
 
     @model_validator(mode="after")
     def _coherencia(self):

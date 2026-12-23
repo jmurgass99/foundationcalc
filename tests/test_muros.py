@@ -203,3 +203,14 @@ def test_pagina_web():
     assert not at.exception
     at.button[0].click().run()
     assert not at.exception and "CUMPLE" in at.success[0].value
+
+
+def test_cuantias_minimas_del_alzado_segun_anejo_espanol():
+    m = muro()
+    Ac = m.e_base * 1e6
+    assert m.rho_horizontal == 0.0032 and muro(fyk=400.0).rho_horizontal == 0.0040
+    r = comprobar_muro(m)
+    fcd, fyd = m.fck / 1.5, m.fyk / 1.15
+    assert r["cuantia_alzado"].Ed * 100 >= 0.04 * Ac * fcd / fyd - 1e-6
+    h = next(a for a in r.armados if "horizontal" in a.posicion)
+    assert 2 * h.As >= 0.0032 * Ac
