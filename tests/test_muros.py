@@ -80,7 +80,7 @@ def test_talon_a_mano():
     B, peor = 4.9, 0.0
     for g in (1.0, 1.35):
         for q in (0.0, 15.0):
-            w = [(g * B * 0.6 * 25, B / 2), (g * 0.4 * 5 * 25, 1.45), (g * 1.2 * 0.4 * 19, 0.6), ((g * 95 + q) * 3.2, 3.3)]
+            w = [(g * B * 0.6 * 25, B / 2), (g * 0.4 * 5 * 25, 1.45), (g * 1.2 * 0.4 * 20, 0.6), ((g * 95 + q) * 3.2, 3.3)]
             V = sum(p for p, _ in w)
             e = B / 2 - (sum(p * x for p, x in w) - Mv) / V
             assert abs(e) < B / 6

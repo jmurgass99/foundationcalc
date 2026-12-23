@@ -20,16 +20,20 @@
 - `q_Rk` en `zapatas`, `muros` y `losas`: resistencia característica al hundimiento del estudio geotécnico, comprobada en ELU con γR;v.
   Antes solo cabía `q_adm`, que se compara en ELS.
 - `talud_frontal` en `zapatas`, `muros` y `losas`: terreno descendente junto a la cimentación. Reduce el hundimiento con factores que
-  reproducen los valores publicados por el Ministerio de Transportes. En muros entra también en la estabilidad global; en zapatas y
+  reproducen los valores publicados por el Ministerio de Transportes o, si son menores, con los del CTE. En muros entra también en la estabilidad global; en zapatas y
   losas esta queda sin comprobar y el resultado es INCOMPLETO.
 - `losas`: `zonas_ks`, rectángulos con otro módulo de balasto.
-- Contraste con ejemplos publicados de zapata, muro y pilotes (`tests/test_contraste_publicado.py`).
+- Contraste con ejemplos publicados de zapata, muro, pilotes, encepado y losa (`tests/test_contraste_publicado.py`).
 - `pile_capacity_multi`: código `ES`, con γ = 1,55 y coeficiente de modelo 1,40.
 - `analysis.global_stability`: Bishop simplificado con búsqueda del círculo pésimo.
 - `CantileverWallDesigner.check().estado`: NO CUMPLE o INCOMPLETO, nunca CUMPLE; también en el PDF y el escritorio.
 
 ### Corregido
 
+- **Muro en ménsula: las tierras sobre la puntera pesaban con el γ del relleno del trasdós, del lado inseguro si el relleno pesa más.** Ahora
+  usan el del terreno de delante. **Cambia resultados.**
+- **Factores de talud con drenaje, del lado inseguro** en el término de cohesión y, por encima de unos 18°, en los otros dos. Ahora se toma
+  el menor entre los de antes y los del CTE DB SE-C Anejo F. **Cambia resultados.**
 - **Punzonamiento de `losas` en pilares de borde y esquina, del lado inseguro**: solo se usaba β = 1,40 o 1,50. Ahora se toma el momento de
   equilibrio respecto al centro del perímetro. **Cambia resultados**: losas con pilares en el borde pueden pasar a NO CUMPLE. El
   ejemplo ha tenido que ganar 1 m de vuelo.

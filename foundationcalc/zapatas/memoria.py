@@ -21,9 +21,10 @@ from .modelo import Resultado, Zapata
 AZUL = colors.HexColor("#1f4e79")
 COLOR = {"CUMPLE": colors.HexColor("#1b7f3b"), "NO CUMPLE": colors.HexColor("#b3261e"),
          "NO COMPROBADO": colors.HexColor("#9a6700"), "INCOMPLETO": colors.HexColor("#9a6700")}
-ORIGEN_TALUD = ("Los factores de talud, gc = 1 - 0,4·ξ (rad) y gq = gγ = (1 - 0,5·tan ξ)^5, no están en el Anexo D de EN 1997-1: se han deducido "
-                "de los valores impresos en la guía de cimentaciones superficiales del Ministerio de Transportes y en el anejo de un "
-                "estribo de la autovía A-54, que reproducen. No se ha leído la fórmula original. Conviene confirmarlos.")
+ORIGEN_TALUD = ("Factores de talud. Sin drenaje, gc = 1 - 0,4·ξ (rad). Con drenaje, el menor, término a término, entre ese gc con "
+                "gq = gγ = (1 - 0,5·tan ξ)^5 y los del CTE DB SE-C Anejo F: tc = e^(-2ξ·tan φ') y tq = tγ = 1 - sen 2ξ. El Anexo D de "
+                "EN 1997-1 no los da. Los primeros se han deducido de los valores impresos en la guía de cimentaciones superficiales del "
+                "Ministerio de Transportes y en el anejo de un estribo de la autovía A-54, que reproducen. No se ha leído la fórmula original.")
 # Las fuentes base de PDF no tienen griego: esos caracteres se escriben con Symbol.
 _SIMBOLOS = re.compile("[α-ωΑ-Ω≤≥√]+")
 
@@ -113,8 +114,8 @@ def _desarrollo(z: Zapata) -> list:
     talud = z.talud_frontal
     if talud:
         lineas.append(f"Talud descendente β = {n(talud.beta, 1)}°; superficie equivalente ξ = {n(talud.angulo, 1)}°, q = {n(talud.q, 1)} kPa. "
-                      f"Factores gc = 1 - 0,4·ξ = {n(h['gc'], 3)}"
-                      + (f"; gq = gγ = (1 - 0,5·tan ξ)^5 = {n(h['gq'], 3)}" if h["drenado"] else ""))
+                      f"Factores gc = {n(h['gc'], 3)}"
+                      + (f"; gq = gγ = {n(h['gq'], 3)}" if h["drenado"] else ""))
     if h["drenado"]:
         lineas += [
             f"φ' = {n(h['phi'], 1)}°; c' = {n(h['c'], 1)} kPa; q' = {n(h['q'], 1)} kPa; γ' = {n(h['g_ef'], 2)} kN/m³",

@@ -47,7 +47,7 @@ from pydantic import BaseModel, Field, model_validator
 from ..analysis.bearing_capacity import (
     BearingCapacityFormula,
     drained_bearing_capacity,
-    ground_slope_factors,
+    design_slope_factors,
     undrained_bearing_capacity,
 )
 from ..analysis.earth_pressure import (
@@ -322,9 +322,14 @@ class CantileverWallDesigner:
             items.append(("surcharge_heel", W_surcharge, x_fill))
         # 5. Soil over the toe (if any embedment)
         if g.embedment_front > 0:
-            W_toe_soil = g.toe * g.embedment_front * gamma_soil
+            W_toe_soil = g.toe * g.embedment_front * self._front_gamma
             items.append(("soil_toe", W_toe_soil, g.toe / 2.0))
         return items
+
+    @property
+    def _front_gamma(self) -> float:
+        """Unit weight of the soil over the toe: the ground in front, not the backfill, when it is given."""
+        return self.load.front_unit_weight or self.load.backfill.unit_weight
 
     def _backfill_vertical_stress(self) -> float:
         """Total vertical stress of the backfill on top of the heel, kPa."""
@@ -576,7 +581,7 @@ class CantileverWallDesigner:
             V = next(c[1] for c in a.qty_components if c[0] == "active_Pv")
             M = V * length
         else:
-            w0, slope = wf * (w_slab + self.load.backfill.unit_weight * g.embedment_front), 0.0
+            w0, slope = wf * (w_slab + self._front_gamma * g.embedment_front), 0.0
             V = M = 0.0
         n = 400
         ds = length / n
@@ -631,7 +636,7 @@ class CantileverWallDesigner:
             bc = drained_bearing_capacity(
                 soil=wedge, V_load=a.V_d * L,
                 overburden_pressure=max(overburden - self._uplift_pressure(0.0), 0.0) if self.front_slope is None else q_slope,
-                g_factors=ground_slope_factors(xi),
+                g_factors=design_slope_factors(xi, soil.friction_angle),
                 gamma_phi=pf.soil.gamma_phi, gamma_c=pf.soil.gamma_c,
                 gamma_gamma=pf.soil.gamma_gamma, formula=self.bearing_formula, **kw)
         else:

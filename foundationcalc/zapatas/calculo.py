@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 from typing import Optional
 
-from ..analysis.bearing_capacity import _Nc, _Ngamma, _Nq, BearingCapacityFormula, ground_slope_factors, inclination_factors, shape_factors
+from ..analysis.bearing_capacity import _Nc, _Ngamma, _Nq, BearingCapacityFormula, design_slope_factors, ground_slope_factors, inclination_factors, shape_factors
 from ..analysis.stress import boussinesq_rect_centre
 from ..core.geometry import Column, RectangularFoundation
 from ..design.punching_shear import punching_shear_check
@@ -97,7 +97,7 @@ def hundimiento(z: Zapata, b: _Base, e: Estrato, drenado: bool) -> dict[str, flo
         return {"R": 0.0, "B": 0.0, "L": L, "A": 0.0}
     t_f = z.talud_frontal
     xi = t_f.angulo if t_f else 0.0
-    gc, gq, gg = ground_slope_factors(xi)
+    gc = ground_slope_factors(xi)[0]
     q_ef = t_f.q if t_f else tension_efectiva(z, z.D)
     if not drenado:
         q = q_ef if t_f else q_ef + subpresion(z)
@@ -107,6 +107,7 @@ def hundimiento(z: Zapata, b: _Base, e: Estrato, drenado: bool) -> dict[str, flo
         r = max((math.pi + 2) * e.cu * sc * ic * gc + q - dq, 0.0)
         return dict(R=r * A, B=B, L=L, A=A, V=V, q=q, cu=e.cu, sc=sc, ic=ic, gc=gc, dq=dq, r=r)
 
+    gc, gq, gg = design_slope_factors(xi, e.phi)
     phi = math.radians(e.phi)
     Nq = _Nq(phi)
     Nc, Ng = _Nc(phi, Nq), _Ngamma(phi, Nq, BearingCapacityFormula.CHEN_EC7)

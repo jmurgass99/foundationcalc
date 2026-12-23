@@ -229,6 +229,24 @@ def ground_slope_factors(slope_deg: float) -> Tuple[float, float, float]:
     return 1.0 - 0.4 * xi, g, g
 
 
+def cte_slope_factors(slope_deg: float, phi_deg: float) -> Tuple[float, float, float]:
+    """(t_c, t_q, t_gamma), drained, CTE DB SE-C F.10 to F.12: e^(−2β·tan φ') and 1 − sin 2β; 1 up to 5°."""
+    if slope_deg <= 5.0:
+        return 1.0, 1.0, 1.0
+    b = math.radians(slope_deg)
+    t = 1.0 - math.sin(2.0 * b)
+    return math.exp(-2.0 * b * math.tan(math.radians(phi_deg))), t, t
+
+
+def design_slope_factors(slope_deg: float, phi_deg: float) -> Tuple[float, float, float]:
+    """Drained slope factors used in the checks: the lower of Brinch Hansen's and the CTE's, term by term.
+
+    ``ground_slope_factors`` gives g_c for φ = 0, too high for c' in drained conditions,
+    and from about 18° its g_q exceeds the CTE value.
+    """
+    return tuple(min(a, b) for a, b in zip(ground_slope_factors(slope_deg), cte_slope_factors(slope_deg, phi_deg)))
+
+
 def drained_bearing_capacity(
     foundation: RectangularFoundation,
     soil: SoilLayer,
