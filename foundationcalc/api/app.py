@@ -73,6 +73,8 @@ def api_pile_axial(inp: dict):
     try:
         if "layers_qu_kPa" in inp:
             inp["layers_qu_kPa"] = tuple(inp["layers_qu_kPa"])
+        if "layers_cu_kPa" in inp:
+            inp["layers_cu_kPa"] = tuple(inp["layers_cu_kPa"])
         if "layers_thickness" in inp:
             inp["layers_thickness"] = tuple(inp["layers_thickness"])
         result = piles.design_pile_axial(piles.PileAxialInput(**inp))

@@ -10,6 +10,9 @@ Factores parciales:
         γ_s = 1.40, γ_p = 1.40  (R3 excavados)
     US/CO (AASHTO LRFD §10.7 / NSR-10 §H.4):
         φ_s = 0.55, φ_p = 0.50  (típico estático)
+    ES (Anejo Nacional español de UNE-EN 1997-1, DA-2, edificación):
+        γ_s = γ_p = 1.55 y coeficiente de modelo 1.40
+        (EU y SG no llevan coeficiente de modelo ni los valores españoles)
     AU (AS 2159):
         Φ_g = 0.40–0.70 según riesgo geotécnico
 """
@@ -54,6 +57,10 @@ def design_pile_capacity(inp: PileCapacityInput, code: str = "EU"
             g_s, g_p = 1.40, 1.40
         Q = inp.Q_shaft_ult_kN / g_s + inp.Q_tip_ult_kN / g_p
         factor_s, factor_p = 1 / g_s, 1 / g_p
+    elif code == "ES":
+        # AN/UNE-EN 1997-1 Tablas A.6 a A.8 y 7.6.2.3(8)
+        factor_s = factor_p = 1 / (1.55 * 1.40)
+        Q = factor_s * (inp.Q_shaft_ult_kN + inp.Q_tip_ult_kN)
     elif code in ("US", "CO"):
         # AASHTO LRFD §10.7.3.8 (estatic analysis)
         phi_s = 0.55 if inp.pile_type == "driven" else 0.45

@@ -62,6 +62,22 @@ print(r.estado, [a.texto for a in r.armados])
 open("muro.pdf", "wb").write(memoria_muro_pdf(r))
 ```
 
+## Pilotes
+
+La página web también comprueba pilotes con encepado rígido y busca la longitud necesaria. Desde Python:
+
+```python
+from foundationcalc.pilotes import Accion, EstratoPilote, Pilotaje, dimensionar_longitud, memoria_pilotes_pdf
+
+r = dimensionar_longitud(Pilotaje(
+    D=0.60, L=14, ejecucion="lodos", nx=2, ny=2, sx=1.8, sy=1.8, pilar_x=0.6, pilar_y=0.6, canto=1.30, prof_base=1.5, fck=30,
+    estratos=[EstratoPilote(nombre="Arcilla", espesor=11, gamma=19, cu=60, phi=24, E=15),
+              EstratoPilote(nombre="Grava", espesor=20, gamma=20, phi=36, E=60, nh=10)],
+    acciones=[Accion(nombre="G", tipo="G", N=2400, My=80), Accion(nombre="Q", tipo="Q", categoria="oficinas", N=900)]))
+print(r.estado, r.pilotaje.L, [a.texto for a in r.armados])
+open("pilotes.pdf", "wb").write(memoria_pilotes_pdf(r))
+```
+
 ## Ejemplo
 
 Comprobación sísmica de una zapata de 4 × 4 × 0,8 m a 1,2 m de profundidad sobre arena (φ = 34°), con N = 990 kN, H = 100 kN y M = 200 kN·m:

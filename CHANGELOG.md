@@ -11,11 +11,17 @@
 - **Muro en ménsula completo (`foundationcalc.muros`)**: añade a las comprobaciones de terreno la estabilidad global (Bishop,
   DA-3 con γM = 1,80 o 1,50), asiento y giro, y el armado con flexión, cortante, fisuración y anclaje. Memoria PDF y
   página web, que sustituye a la anterior. Si falta un dato, el resultado es INCOMPLETO.
+- **Pilotes con encepado (`foundationcalc.pilotes`)**, EN 1997-1 DA-2 con Anejo Nacional español: hundimiento a corto y largo
+  plazo, bloque, arranque, rozamiento negativo, tope estructural, asiento, carga horizontal, armado del pilote y encepado de
+  1, 2 o 4 pilotes; búsqueda de longitud, memoria PDF y página web.
+- `pile_capacity_multi`: código `ES`, con γ = 1,55 y coeficiente de modelo 1,40.
 - `analysis.global_stability`: Bishop simplificado con búsqueda del círculo pésimo.
 - `CantileverWallDesigner.check().estado`: NO CUMPLE o INCOMPLETO, nunca CUMPLE; también en el PDF y el escritorio.
 
 ### Corregido
 
+- **`services.piles` y `/api/piles/axial`** trataban `layers_qu_kPa` (compresión simple) como cu y daban el doble de resistencia.
+  **Cambia resultados**: ahora cu = qu/2; si el dato es cu, usa `layers_cu_kPa`. Tampoco se cuenta ya el terreno bajo la punta.
 - **Muro en ménsula (`CantileverWallDesigner`)**, errores del lado inseguro:
   - la sobrecarga sobre el talón ya no cuenta como favorable en deslizamiento y hundimiento; se evalúan todos los casos;
   - Anejo español por defecto (γR;v 2,15 o 1,85 en vez de 1,40; γR;e 2,00). **Cambia resultados**: con `annex=NationalAnnex.EU_RECOMMENDED` se recupera el 1,40;

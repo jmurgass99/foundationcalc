@@ -90,7 +90,7 @@ def main() -> None:
             pile_payload = {
                 "D": 0.8,
                 "L": 15.0,
-                "layers_qu_kPa": [40.0, 80.0],
+                "layers_cu_kPa": [40.0, 80.0],
                 "layers_thickness": [5.0, 10.0],
                 "Nq_tip": 9.0,
             }
