@@ -170,6 +170,13 @@ def apurar(
     return None if np.isnan(f[0]) else CirculoCritico(float(f[0]), float(xc), float(yc), R, float(xl[0]), float(xr[0]))
 
 
+def depende_del_fondo(F: float, hondo: float) -> str:
+    """Motivo de INCOMPLETO cuando, con sismo y φ = 0, F ≥ 1 solo por el tope de profundidad de los círculos."""
+    n = lambda v: f"{v:.2f}".replace(".", ",")                  # noqa: E731
+    return (f"Sin drenaje y con sismo, F depende de la profundidad a la que se busque: {n(F)} con la habitual y {n(hondo)} con el doble. "
+            "Faltan el estrato firme o el aumento de cu con la profundidad.")
+
+
 def cuerda_minima(limites, y_pie: float, y_cor: float, tan: float) -> float:
     """Cuerda en planta por debajo de la cual una rotura del talud se da por superficial: la décima parte del talud o, si
     aflora una capa más corta, la mitad de su afloramiento. ``limites``: cotas entre estratos."""
@@ -241,4 +248,4 @@ def circulo_por_cuerdas(
     return CirculoCritico(*(float(v[k][0]) for k in (0, 4, 5, 6, 7, 8)))
 
 
-__all__ = ["CirculoCritico", "apurar", "bishop", "circulo_critico", "circulo_por_cuerdas"]
+__all__ = ["CirculoCritico", "apurar", "bishop", "circulo_critico", "circulo_por_cuerdas", "cuerda_minima", "depende_del_fondo"]

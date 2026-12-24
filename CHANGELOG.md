@@ -37,6 +37,9 @@
 
 ### Corregido
 
+- Sismo junto a un talud en arcilla (cu): la búsqueda llegaba a círculos de kilómetros y F ≈ 0. Ahora tiene tope de profundidad y, si solo cumple
+  por ese tope, el resultado es INCOMPLETO; también en `muros`, donde antes daba CUMPLE. **Cambia resultados**.
+- Zapata rígida junto a un talud con la carga hacia el lado contrario: se aceptaban arcos que salían a través de su frente (falso NO CUMPLE).
 - Taludes sin drenaje: se descartaban círculos válidos que acaban casi en vertical, y la búsqueda perdía precisión en el borde de la carga (en un caso, F = 1,04 en vez de 0,91). **Cambia resultados**.
 - `losas`: junto a un talud ya no se cuentan círculos que saldrían a través del frente de la losa (falso NO CUMPLE).
 - `zapatas`, `losas`: junto a un talud más bajo que la profundidad de apoyo ya no se cuentan círculos que atraviesan la cimentación (falso NO CUMPLE).

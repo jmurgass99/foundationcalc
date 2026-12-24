@@ -444,3 +444,48 @@ def test_25_circulos_que_acaban_en_vertical_sobre_la_zapata():
     motor = ((19 * np.maximum(techo - y, 0) + p * (planta & (x <= 2.1))) * b * sen).sum()
     resiste = (60 / 1.8 * b / np.sqrt(1 - sen ** 2) * ~(planta & (y > -2.5))).sum()
     assert c.F == pytest.approx(resiste / motor, rel=3e-3)
+
+
+def _zapata_con_sismo(cu, firme=None, ag=0.2, h=5):
+    from foundationcalc.zapatas import AccionSismica, Sismo
+    estratos = [Estrato(espesor=firme or 60, gamma=19, gamma_sat=21, phi=30, c=10, cu=cu, E=30)]
+    if firme:
+        estratos.append(Estrato(espesor=60, gamma=21, phi=38, E=100))
+    return Zapata(Lx=2, Ly=2, h=.6, D=1.5, pilar_x=.4, pilar_y=.4, estratos=estratos, acciones=[Accion(nombre="G", tipo="G", N=400)],
+                  talud_frontal=TaludFrontal(beta=15, altura=h, berma=1, lado="+x"), sismo=Sismo(ag=ag, S=1.2, acciones=[AccionSismica(nombre="E", Vx=0)]))
+
+
+def test_26_sismo_sin_drenaje_no_da_circulos_de_kilometros():
+    """Con φ = 0 la resistencia crece con R² y la inercia con R³: daba F = 0,001 con R = 150 km."""
+    from foundationcalc.zapatas.sismo import combinaciones
+    z = _zapata_con_sismo(100)
+    c = talud.estabilidad_global(z, zc.peso(z), True, combinaciones(z))[0]
+    assert c.F == pytest.approx(1.676, abs=.01) and c.R < 30
+
+
+def test_26_si_cumple_solo_por_el_tope_de_profundidad_es_incompleto():
+    comp = zc._global_sismo(_zapata_con_sismo(50, h=3))
+    assert comp.estado.name == "NO_COMPROBADO" and "estrato firme" in comp.detalle
+    assert zc._global_sismo(_zapata_con_sismo(50, firme=8, h=3)).estado.name == "CUMPLE"
+
+
+def test_26_muro_en_arcilla_con_sismo():
+    from foundationcalc.muros.sismo import comprobaciones
+
+    def ver(*estratos):
+        m = Muro(H=3.8, e_coronacion=.3, e_base=.45, puntera=.8, talon=1.9, canto=.5, tierras_puntera=.5, relleno=Estrato(espesor=5, gamma=19, phi=32),
+                 estratos=list(estratos), sismo=SismoMuro(ag=.2, S=1.2))
+        return next(c for c in comprobaciones(m) if c.clave == "sismo_global")
+
+    arcilla = dict(gamma=19, phi=28, c=8, cu=40)
+    assert "estrato firme" in ver(Estrato(espesor=60, **arcilla)).detalle
+    assert ver(Estrato(espesor=5, **arcilla), Estrato(espesor=60, gamma=21, phi=38)).estado.name == "CUMPLE"
+
+
+def test_27_zapata_rigida_el_terreno_no_sale_por_su_frente():
+    """Carga hacia el lado contrario al talud: daba 0,72 con un arco que cruzaba el apoyo por delante de la carga."""
+    z = Zapata(Lx=2, Ly=2, h=.6, D=.8, pilar_x=.4, pilar_y=.4, estratos=[Estrato(espesor=60, gamma=19, gamma_sat=21, phi=22, c=20)],
+               acciones=[Accion(nombre="G", tipo="G", origen="peso", N=400, My=-331.7)], talud_frontal=TaludFrontal(beta=10, altura=5, berma=0, lado="+x"))
+    c = talud.estabilidad_global(z, zc.peso(z))[0]
+    assert c.F == pytest.approx(0.938, abs=.01)
+    assert c.xc - math.sqrt(c.R ** 2 - (c.yc + .8) ** 2) < 2e-3

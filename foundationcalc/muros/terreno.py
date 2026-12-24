@@ -128,10 +128,11 @@ class Seccion:
         return np.unique(np.round(np.concatenate([x, np.linspace(pie - t.altura, 0.0, n)]), 6))
 
 
-def estabilidad_global(m: Muro, sismo: bool = False) -> tuple[CirculoCritico, str]:
+def estabilidad_global(m: Muro, sismo: bool = False, hondo: float = 1.0) -> tuple[CirculoCritico, str]:
     """Círculo pésimo (DA-3) y situación en que se da: bajo toda la zapata o, con talud delante, también en el propio talud.
 
     ``sismo``: con inercia kh = 0,5·a_g·S y kv = ±(kv/kh)·kh (EN 1998-5 §4.1.3.3), materiales de m.sismo y sobrecarga ψ2·q.
+    ``hondo``: con sismo, veces la profundidad de búsqueda habitual. Con φ = 0, F baja al ahondar, sin límite.
 
     F ya es resistencia de cálculo entre efecto de cálculo: cumple con F ≥ 1.
     """
@@ -154,7 +155,7 @@ def estabilidad_global(m: Muro, sismo: bool = False) -> tuple[CirculoCritico, st
             zonas.append(((x0 - 1.5 * a, x0 + a), (y0 + 0.02 * a, y0 + 4.0 * a),
                           lambda X, Y, x0=x0, y0=y0: np.hypot(X - x0, Y - y0) + 1e-6, 1.5 * a, x0))
     # Un estrato sin φ' ni cu solo impide el cálculo si algún círculo puede alcanzarlo
-    hondura = max(zona[3] for zona in zonas)
+    hondura = hondo * max(zona[3] for zona in zonas)
     for e, _, techo in _limites(m):
         if techo > -(hondura + 1) and e.phi is None and e.cu is None:
             raise FaltaDato(f"Falta φ' o cu en «{e.nombre}».")
@@ -165,11 +166,14 @@ def estabilidad_global(m: Muro, sismo: bool = False) -> tuple[CirculoCritico, st
         kh = 0.5 * m.sismo.ag * m.sismo.S
         kvs, qs = (m.sismo.kv_kh * kh, -m.sismo.kv_kh * kh), {0.0, m.psi2 * m.sobrecarga}
         s.g_phi, s.g_cu = m.sismo.gamma_phi, m.sismo.gamma_cu
+    def corte(xc, yc, R, xl, xr):
+        return np.where(yc - R < -hondura, np.nan, s.corte(xc, yc, R, xl, xr)) if kh else s.corte(xc, yc, R, xl, xr)
+
     for sin_drenaje, kv in product(situaciones, kvs):
         for q in sorted(qs):
-            for i, (cx, cy, rmin, hondo, x0) in enumerate(zonas):
-                r = circulo_critico(cx, cy, rmin, hondo, x0, s.superficie, lambda x, y: (1 + kv) * s.peso(x, y, q),
-                                    lambda x, y: s.resistencia(x, y, sin_drenaje), s.presion, fuerza=s.corte,
+            for i, (cx, cy, rmin, radios, x0) in enumerate(zonas):
+                r = circulo_critico(cx, cy, rmin, hondo * radios, x0, s.superficie, lambda x, y: (1 + kv) * s.peso(x, y, q),
+                                    lambda x, y: s.resistencia(x, y, sin_drenaje), s.presion, fuerza=corte,
                                     inercia=(lambda x, y: (kh * s.peso(x, y, q), (s.superficie(x) + y) / 2)) if kh else None)
                 if r is not None and (mejor is None or r.F < mejor[0].F):
                     mejor = (r, ("sin drenaje" if sin_drenaje else "con drenaje") + (", con sobrecarga" if q else "")

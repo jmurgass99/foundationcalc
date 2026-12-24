@@ -15,6 +15,7 @@ from typing import Optional
 import numpy as np
 
 from ..analysis.bearing_capacity import _Nc, _Ngamma, _Nq, BearingCapacityFormula, design_slope_factors, ground_slope_factors, inclination_factors, shape_factors
+from ..analysis.global_stability import depende_del_fondo
 from ..analysis.stress import boussinesq_rect_centre
 from ..core.geometry import Column, RectangularFoundation
 from ..design.punching_shear import beta_con_momento, punching_shear_check
@@ -325,6 +326,11 @@ def _global_sismo(z: Zapata) -> Comprobacion:
     datos = ("sismo_talud", "Sismo: estabilidad global junto al talud", "EN 1998-5 §4.1.3.3")
     try:
         c, comb, lado, sit = talud.estabilidad_global(z, peso(z), True, sismo.combinaciones(z))
+        hondo = c.F                                             # con cu, F puede depender de hasta dónde se busque
+        if c.F >= 1 and any(e.cu is not None for e in z.estratos):
+            hondo = min(c.F, talud.estabilidad_global(z, peso(z), True, sismo.combinaciones(z), 2.0)[0].F)
+        if hondo < 1:
+            return _sin(*datos, depende_del_fondo(c.F, hondo))
     except talud.FaltaDato as err:
         return _sin(*datos, str(err))
     s = z.sismo

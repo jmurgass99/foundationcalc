@@ -142,11 +142,13 @@ class Seccion:
         return np.where(hueco, 0.0, c), np.where(hueco, 0.0, t)
 
 
-def buscar(s: Seccion, q: Carga, sin_drenaje: bool, rigida: bool = True, **kw) -> CirculoCritico | None:
+def buscar(s: Seccion, q: Carga, sin_drenaje: bool, rigida: bool = True, hondo: float = 1.0, **kw) -> CirculoCritico | None:
     """Círculo pésimo entre los que pasan bajo la cimentación y los que solo afectan al talud.
 
     ``rigida``: el círculo abarca toda la carga o ninguna. Una presión uniforme cortada por el borde rompería el terreno
     sin cohesión de forma ficticia. En una losa, que es flexible, se admiten también los que abarcan solo una parte.
+    ``hondo``: con sismo, los círculos no bajan de 1,5·hondo veces el tamaño del problema bajo el apoyo. Con φ = 0 la
+    resistencia crece con R² y la inercia con R³: sin tope, F tendería a 0.
     """
     z, t = s.z, s.t
     largo = t.altura / s.tan                                    # proyección horizontal del talud
@@ -155,6 +157,7 @@ def buscar(s: Seccion, q: Carga, sin_drenaje: bool, rigida: bool = True, **kw) -
     # Puntos que el círculo ha de contener: centro y borde de la cimentación, y centro del talud
     zonas = [(s.b / 2, -z.D, cerca), (0.0, -z.D, cerca), (0.0, -z.D, 0.35 * cerca)] if q.p else []
     zonas += [(-t.berma - largo / 2, -t.altura / 2, max(t.altura, largo / 2)), (-t.berma - 0.1 * largo, -0.1 * t.altura, 0.4 * escala)]
+    fondo = -z.D - 1.5 * hondo * cerca if s.kh else -np.inf
     mejor = None
 
     s.rigida = rigida
@@ -164,7 +167,7 @@ def buscar(s: Seccion, q: Carga, sin_drenaje: bool, rigida: bool = True, **kw) -
         """Momento de H respecto al centro, entre R; solo la parte de la carga que queda sobre el círculo.
 
         No valen los arcos que atraviesan la cimentación: si alcanzan su planta, han de pasar bajo el plano de apoyo, en
-        toda la carga (sin ella, en toda la base) o, si es flexible, en alguna parte que llegue hasta el frente.
+        toda la carga (sin ella, en toda la base) o, si es flexible, en alguna parte. Tampoco sale el terreno a través del frente.
         """
         cuerda = np.sqrt(np.maximum(R ** 2 - (yc + z.D) ** 2, 0.0)) * (R > yc + z.D)
 
@@ -173,12 +176,11 @@ def buscar(s: Seccion, q: Carga, sin_drenaje: bool, rigida: bool = True, **kw) -
 
         bajo = cubre(a0, a1)
         malo = (xr > 1e-6) & (xl < s.b - 1e-3) & (bajo < (1 - 1e-3 if rigida else 1e-3))
-        if not rigida:                                          # el terreno no sale a través del frente de la losa
-            malo = malo | ((xr > 1e-6) & (xl < s.b - 1e-3) & (xc - cuerda > 1e-3))
+        malo = malo | ((xr > 1e-6) & (xl < s.b - 1e-3) & (xc - cuerda > 1e-3)) | (yc - R < fondo)
         dentro = cubre(q.x0, q.x1) if q.p else 0.0 * bajo
         return np.where(malo, np.nan, q.H * dentro * (yc + z.D) / R)
 
-    zonas = [(x0, y0, (x0 - 1.5 * a, x0 + a), (y0 + 0.02 * a, y0 + 3.0 * a), 1.5 * a) for x0, y0, a in zonas]
+    zonas = [(x0, y0, (x0 - 1.5 * a, x0 + a), (y0 + 0.02 * a, y0 + 3.0 * a), 1.5 * hondo * a) for x0, y0, a in zonas]
     if q.p:
         # Los que apuran el borde de la carga: salen por detrás casi en vertical, con el centro a ras de la superficie
         for x0 in {q.x1, s.b} if rigida else {q.x0 + k * (q.x1 - q.x0) for k in (0.5, 0.8, 1.0)}:
@@ -211,17 +213,17 @@ def buscar(s: Seccion, q: Carga, sin_drenaje: bool, rigida: bool = True, **kw) -
     return mejor
 
 
-def estabilidad_global(z: Zapata, peso: float, rigida: bool = True, sismicas: list[Comb] | None = None) -> tuple[CirculoCritico, str, str, str]:
+def estabilidad_global(z: Zapata, peso: float, rigida: bool = True, sismicas: list[Comb] | None = None, hondo: float = 1.0) -> tuple[CirculoCritico, str, str, str]:
     """(círculo, combinación, lado del talud, situación) más desfavorables. ``peso``: característico de cimentación y relleno.
 
     F es resistencia de cálculo entre efecto de cálculo: cumple con F ≥ 1.
     ``sismicas``: combinaciones sísmicas. Con ellas, inercia del terreno y del peso propio con kh = 0,5·a_g·S y kv = ±kh/2
-    (EN 1998-5 §4.1.3.3) y materiales de z.sismo.
+    (EN 1998-5 §4.1.3.3) y materiales de z.sismo. ``hondo``: ver ``buscar``.
     """
     t = z.talud_frontal
     if t.altura is None:
         raise FaltaDato("Falta la altura del talud.")
-    escala, techo = 1.5 * (t.altura + z.D + max(z.Lx, z.Ly)) + t.altura, 0.0
+    escala, techo = 1.5 * hondo * (t.altura + z.D + max(z.Lx, z.Ly)) + t.altura, 0.0
     for e in z.estratos:
         if techo < escala and e.phi is None and e.cu is None:
             raise FaltaDato(f"Falta φ' o cu en «{e.nombre}».")
@@ -243,10 +245,10 @@ def estabilidad_global(z: Zapata, peso: float, rigida: bool = True, sismicas: li
             for sin in situaciones:
                 casos.setdefault((s.b, kv, sin, *(round(v, 6) for v in q)), (s, q, sin, nombre, lado))
     # Tanteo con malla gruesa de todos los casos; los tres peores se afinan
-    tanteo = [(r.F, i, c) for i, c in enumerate(casos.values()) if (r := buscar(*c[:3], rigida, puntos=8, refinos=2)) is not None]
+    tanteo = [(r.F, i, c) for i, c in enumerate(casos.values()) if (r := buscar(*c[:3], rigida, hondo, puntos=8, refinos=2)) is not None]
     mejor = None
     for _, _, (s, q, sin, nombre, lado) in sorted(tanteo, key=lambda f: f[:2])[:3]:
-        r = buscar(s, q, sin, rigida)
+        r = buscar(s, q, sin, rigida, hondo)
         if r is not None and (mejor is None or r.F < mejor[0].F):
             mejor = (r, nombre, lado, "sin drenaje" if sin else "con drenaje")
     if mejor is None:
