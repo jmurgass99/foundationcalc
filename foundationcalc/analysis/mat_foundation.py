@@ -411,7 +411,8 @@ class MatFoundationSolver:
                 K, F, _ = self._assemble(active_winkler_nodes=active)
                 u = spsolve(K, F)
                 w = u[0::3]
-                converged = True
+                # Un ciclo no es convergencia: solo vale si ningún muelle activo queda traccionado de forma apreciable.
+                converged = bool(np.max(-w[active], initial=0.0) <= 1e-3 * np.max(np.abs(w)))
                 break
 
             history_states.append(state_tuple)

@@ -128,13 +128,19 @@ class BasePressureAnalysis:
                 N, ey, W, L, axis="y"
             )
         else:
-            # General biaxial outside core — iterative solution required.
-            # We fall back to Navier (gives at least one negative tension that the
-            # caller must interpret as a warning).
+            # General biaxial outside core: no-tension contact solved iteratively.
+            # Plain Navier, used before, underestimates q_max (by a third for
+            # e = L/4 on both axes).
+            import numpy as np
+            from ..zapatas.presiones import resolver
             regime = PressureRegime.OUTSIDE_CORE
-            q1, q2, q3, q4, q_max, q_min, q_avg, active_area = self._navier_pressures(
-                N, ex, ey, L, W
-            )
+            p = resolver(N, ex, ey, L, W)
+            q1, q2, q3, q4 = (
+                max(p.a + p.b * sx * L / 2 + p.c * sy * W / 2, 0.0)
+                for sx, sy in ((-1, -1), (-1, 1), (1, -1), (1, 1)))
+            q_max, q_min, q_avg = max(q1, q2, q3, q4), min(q1, q2, q3, q4), N / area
+            s = (np.arange(400) + 0.5) / 400 - 0.5
+            active_area = area * float(np.mean(p.a + p.b * L * s[:, None] + p.c * W * s[None, :] > 0))
 
         return CornerPressures(
             q1=round(q1, 3),

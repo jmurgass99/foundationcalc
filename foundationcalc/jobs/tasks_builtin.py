@@ -47,6 +47,8 @@ def task_design_pile_axial(payload: dict, *, report_progress: Callable) -> dict:
     # tuplas no son JSON-friendly: payload puede traer listas
     if "layers_qu_kPa" in payload:
         payload["layers_qu_kPa"] = tuple(payload["layers_qu_kPa"])
+    if "layers_cu_kPa" in payload:
+        payload["layers_cu_kPa"] = tuple(payload["layers_cu_kPa"])
     if "layers_thickness" in payload:
         payload["layers_thickness"] = tuple(payload["layers_thickness"])
     report_progress(ProgressUpdate(0.4, "Calculando capacidad pilote..."))

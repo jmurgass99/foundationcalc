@@ -13,7 +13,7 @@ Diseño de cimentaciones en Python: EN 1997-1, EN 1992-1-1, ACI 318, zapatas, mu
 - Asientos elásticos (Steinbrenner) y consolidación 1D de Terzaghi; correlaciones CPT y SPT.
 - Flexión de zapatas y punzonamiento biaxial según Eurocódigo 2 y ACI 318-19.
 - Zapatas combinadas y centradoras, zapatas para grúas torre, muros en ménsula, de sótano y de gravedad, y pilotes.
-- Comprobación sísmica de zapatas (EN 1998-5) y teoría en [`docs/theory/`](docs/theory).
+- Comprobación sísmica de zapatas y de muros en ménsula (EN 1998-5) y teoría en [`docs/theory/`](docs/theory).
 
 ## Instalación
 
@@ -22,6 +22,74 @@ pip install git+https://github.com/jmurgass99/foundationcalc.git
 ```
 
 Extras opcionales: `numeric` (numpy, scipy, pandas) y `plot` (matplotlib, plotly).
+
+## Uso diario: zapatas aisladas
+
+Calcula zapatas según EN 1997-1 (DA-2, Anejo Nacional español) y EN 1992-1-1: combina las acciones, comprueba terreno y
+hormigón, elige dimensiones y armado, y escribe la memoria en PDF.
+
+Página web local:
+
+```bash
+pip install "foundationcalc[dashboard] @ git+https://github.com/jmurgass99/foundationcalc.git"
+foundationcalc-dashboard
+```
+
+Sin navegador, con todos los pilares en un CSV (separado por «;», con coma decimal):
+
+```bash
+foundationcalc-zapatas proyecto.json --csv pilares.csv --plantilla   # crea los dos ficheros de ejemplo
+foundationcalc-zapatas proyecto.json --csv pilares.csv --pdf memoria.pdf --salida zapatas.csv
+```
+
+El resultado es CUMPLE, NO CUMPLE o INCOMPLETO. Es INCOMPLETO cuando falta un dato (por ejemplo, el módulo E para el
+asiento): esa comprobación no se da por buena. Supone pilar centrado y situación persistente; el resto de hipótesis va al
+final de cada memoria y en [docs/LIMITACIONES.md](docs/LIMITACIONES.md).
+
+## Muros en ménsula
+
+La misma página web comprueba muros en ménsula: vuelco, deslizamiento, hundimiento, estabilidad global, asiento y armado,
+con memoria en PDF. Desde Python:
+
+```python
+from foundationcalc.muros import Estrato, Muro, comprobar_muro, memoria_muro_pdf
+
+r = comprobar_muro(Muro(
+    H=5.0, e_coronacion=0.30, e_base=0.50, puntera=1.0, talon=3.0, canto=0.60, tierras_puntera=0.40, sobrecarga=10,
+    relleno=Estrato(espesor=6, gamma=19, phi=30),
+    estratos=[Estrato(nombre="Grava", espesor=15, gamma=20, phi=35, E=50)]))
+print(r.estado, [a.texto for a in r.armados])
+open("muro.pdf", "wb").write(memoria_muro_pdf(r))
+```
+
+## Pilotes
+
+La página web también comprueba pilotes con encepado rígido y busca la longitud necesaria. Desde Python:
+
+```python
+from foundationcalc.pilotes import Accion, EstratoPilote, Pilotaje, dimensionar_longitud, memoria_pilotes_pdf
+
+r = dimensionar_longitud(Pilotaje(
+    D=0.60, L=14, ejecucion="lodos", nx=2, ny=2, sx=1.8, sy=1.8, pilar_x=0.6, pilar_y=0.6, canto=1.30, prof_base=1.5, fck=30,
+    estratos=[EstratoPilote(nombre="Arcilla", espesor=11, gamma=19, cu=60, phi=24, E=15),
+              EstratoPilote(nombre="Grava", espesor=20, gamma=20, phi=36, E=60, nh=10)],
+    acciones=[Accion(nombre="G", tipo="G", N=2400, My=80), Accion(nombre="Q", tipo="Q", categoria="oficinas", N=900)]))
+print(r.estado, r.pilotaje.L, [a.texto for a in r.armados])
+open("pilotes.pdf", "wb").write(memoria_pilotes_pdf(r))
+```
+
+## Losas de cimentación
+
+Losa rectangular con pilares y muros. Se arma con la envolvente de varios módulos de balasto y de un medio elástico por estratos. El ejemplo de la página web, desde Python:
+
+```python
+from foundationcalc.losas import comprobar_losa, memoria_losa_pdf
+from foundationcalc.losas.ejemplo import EJEMPLO
+
+r = comprobar_losa(EJEMPLO)
+print(r.estado, r.base_inferior, [z.texto for z in r.refuerzos])
+open("losa.pdf", "wb").write(memoria_losa_pdf(r))
+```
 
 ## Ejemplo
 

@@ -199,12 +199,13 @@ EC7_RECOMMENDED: Dict[str, PartialFactorSet] = {
     "EQU_M": EQU_SOIL,
 }
 
-# Spain UNE-EN 1997-1 table A.5 — bearing γ_R,v = 2.15 (buildings).
+# AN/UNE-EN 1997-1, tables A.5 (bearing 2.15 buildings / 1.85 other, sliding 1.10)
+# and A.13 (passive resistance: 2.00 for walls; embedded screens take 1.10, not modelled here).
 R2_SPAIN_BUILDINGS = PartialFactorSet(
-    name="R2_spain_buildings", gamma_Rv=2.15, gamma_Rh=1.10, gamma_Re=1.4,
+    name="R2_spain_buildings", gamma_Rv=2.15, gamma_Rh=1.10, gamma_Re=2.0,
 )
 R2_SPAIN_OTHER = PartialFactorSet(
-    name="R2_spain_other_structures", gamma_Rv=1.85, gamma_Rh=1.10, gamma_Re=1.4,
+    name="R2_spain_other_structures", gamma_Rv=1.85, gamma_Rh=1.10, gamma_Re=2.0,
 )
 
 SPAIN: Dict[str, PartialFactorSet] = {

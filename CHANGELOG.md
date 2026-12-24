@@ -2,7 +2,106 @@
 
 ## Sin publicar
 
+### Añadido
+
+- **Zapata aislada completa (`foundationcalc.zapatas`)**, EN 1997-1 DA-2 con Anejo Nacional español y EN 1992-1-1:
+  combinaciones EN 1990, vuelco, excentricidad, hundimiento, deslizamiento, asiento, flexión, cuantía mínima, cortante,
+  punzonamiento, anclaje y fisuración; dimensionado, lotes desde CSV, memoria PDF, página web y orden `foundationcalc-zapatas`.
+
+- **Muro en ménsula completo (`foundationcalc.muros`)**: añade a las comprobaciones de terreno la estabilidad global (Bishop,
+  DA-3 con γM = 1,80 o 1,50), asiento y giro, y el armado con flexión, cortante, fisuración y anclaje. Memoria PDF y
+  página web, que sustituye a la anterior. Si falta un dato, el resultado es INCOMPLETO.
+- **Pilotes con encepado (`foundationcalc.pilotes`)**, EN 1997-1 DA-2 con Anejo Nacional español: hundimiento a corto y largo
+  plazo, bloque, arranque, rozamiento negativo, tope estructural, asiento, carga horizontal, armado del pilote y encepado de
+  1, 2 o 4 pilotes; búsqueda de longitud, memoria PDF y página web.
+- **Losas de cimentación (`foundationcalc.losas`)**, EN 1997-1 DA-2 con Anejo Nacional español y EN 1992-1-1: placa sobre
+  balasto y sobre medio elástico estratificado, sin tracciones; hundimiento, subpresión (UPL), asiento, distorsión, mallas y
+  refuerzos, fisuración, cortante y punzonamiento; búsqueda de canto, memoria PDF y página web.
+- `q_Rk` en `zapatas`, `muros` y `losas`: resistencia característica al hundimiento del estudio geotécnico, comprobada en ELU con γR;v.
+  Antes solo cabía `q_adm`, que se compara en ELS.
+- `talud_frontal` en `zapatas`, `muros` y `losas`: terreno descendente junto a la cimentación. Reduce el hundimiento con factores que
+  reproducen los valores publicados por el Ministerio de Transportes o, si son menores, con los del CTE. Entra también en la estabilidad global, para la que hace falta su altura.
+- `zapatas`: pilar descentrado (`exc_x`, `exc_y`) para medianería y esquina.
+- `muros`: situación sísmica (`sismo`) según EN 1998-5: Mononobe-Okabe, inercias, deslizamiento, hundimiento, estabilidad global y armado.
+- `zapatas`: estabilidad global junto a un talud también con sismo (EN 1998-5 §4.1.3.3); antes, INCOMPLETO.
+- `zapatas`: situación sísmica (`sismo`) según EN 1998-5: deslizamiento, hundimiento con los Anexos D y F, y armado.
+- `zapatas.centradora`: viga centradora entre una zapata de medianería y otra interior, con su página web y su memoria.
+- `losas`: un perímetro que cruza la losa de lado a lado ya no divide por cero.
+- Estabilidad global de `zapatas` y `losas` junto a un talud (Bishop, DA-3), con la carga de la cimentación en la coronación.
+- `losas`: armadura de punzonamiento en pilares interiores (`armadura_punzonamiento=True`), EN 1992-1-1 §6.4.5.
+- `losas`: `zonas_ks`, rectángulos con otro módulo de balasto.
+- Contraste con ejemplos publicados de zapata, muro, pilotes, encepado y losa (`tests/test_contraste_publicado.py`).
+- `pile_capacity_multi`: código `ES`, con γ = 1,55 y coeficiente de modelo 1,40.
+- `analysis.global_stability`: Bishop simplificado con búsqueda del círculo pésimo.
+- `CantileverWallDesigner.check().estado`: NO CUMPLE o INCOMPLETO, nunca CUMPLE; también en el PDF y el escritorio.
+
 ### Corregido
+
+- Sismo junto a un talud en arcilla (cu): la búsqueda llegaba a círculos de kilómetros y F ≈ 0. Ahora tiene tope de profundidad y, si solo cumple
+  por ese tope, el resultado es INCOMPLETO; también en `muros`, donde antes daba CUMPLE. **Cambia resultados**.
+- Zapata rígida junto a un talud con la carga hacia el lado contrario: se aceptaban arcos que salían a través de su frente (falso NO CUMPLE).
+- Taludes sin drenaje: se descartaban círculos válidos que acaban casi en vertical, y la búsqueda perdía precisión en el borde de la carga (en un caso, F = 1,04 en vez de 0,91). **Cambia resultados**.
+- `losas`: junto a un talud ya no se cuentan círculos que saldrían a través del frente de la losa (falso NO CUMPLE).
+- `zapatas`, `losas`: junto a un talud más bajo que la profundidad de apoyo ya no se cuentan círculos que atraviesan la cimentación (falso NO CUMPLE).
+- Taludes: una capa delgada que aflora se busca siempre; antes se descartaba si el talud era alto y podía dar CUMPLE. **Cambia resultados**.
+- Muros: el peso del alzado de espesor variable se aplica en su centro de gravedad, con el trasdós vertical; antes, en el centro de su base.
+- **Segunda ronda de la auditoría. Cambia resultados**:
+  1. `losas`: el momento en la cara del pilar salía corto según la malla (hasta un 17 % en pilares interiores y un 25 % en esquinas); se corrige con una malla fina local.
+  2. `zapatas`, `losas` y `muros` junto a un talud: no se veía la rotura somera de una capa que aflora en él (F = 1,12 frente a 0,73).
+  3. `muros` junto a un talud: se contaban círculos que cortan el hormigón con la resistencia del relleno (falso NO CUMPLE).
+  4. Aviso cuando la única carga permanente lleva horizontal o momento y no declara `origen`.
+  5. `muros` junto a un talud: el nivel freático quedaba por encima del terreno donde el talud baja más que él (falso NO CUMPLE).
+- **Auditoría independiente de `zapatas`, `muros`, `pilotes` y `losas`. Cambia resultados**, casi siempre a más desfavorable:
+  1. Pilotes de cabeza empotrada con carga horizontal: el momento de empotramiento ya entra en el reparto de axiles.
+  2. Estratos situados bajo 1,5·B: se comprueban con la zapata equivalente (2:1).
+  3. Punzonamiento y flexión hacia arriba en pilares traccionados; si no cabe la armadura superior, NO CUMPLE.
+  4. Muros con cohesión en el relleno: grieta de tracción, y presión no menor que 0,25·σ'v (CTE DB SE-C 6.2.5(9)).
+  5. Presión total, y no solo la efectiva, al comparar con `q_adm` y `q_Rk`.
+  6. Peso del relleno sobre el encepado, que faltaba (`gamma_relleno`).
+  7. Fisuración: abertura calculada (EN 1992-1-1 §7.3.4) en vez de las tablas 7.2N y 7.3N; se admite `wk_max` = 0,1 mm.
+  8. Separación, hueco libre y diámetro mínimo de las barras dadas.
+  9. Un estrato sin datos ya no oculta que otro falle a hundimiento.
+  10. Casos que daban error de cálculo en vez de resultado.
+  11. Aviso si el terreno definido no llega a la zona de influencia.
+  12. Estabilidad global de muros: se buscan también los círculos que solo cortan el talud.
+  13. Malla de `losas`: medio pilar por defecto; antes el momento en su cara salía hasta un 20 % bajo.
+  14. Deslizamiento con el ángulo de estado crítico, φ'cv o 3/4·φ', sin cohesión (EN 1997-1 §6.5.3(10)).
+  15. La patilla solo reduce el anclaje si el recubrimiento pasa de 3Ø.
+  16. **Cargas permanentes de distinto origen**: se mayoran por separado (1,35·empuje + 1,00·peso). Campo nuevo `origen`.
+  17. ψ2 de la sobrecarga en muros: 0,7 (antes 0,6).
+- **Giro de `muros`, un 25 % corto**: se medía con el asiento del terreno en los bordes; ahora, con la zapata rígida, que da la solución
+  exacta en el semiespacio. **Cambia resultados**: también sube el asiento.
+- **Coeficiente de lo permanente favorable en el hormigón: 0,80** (CTE DB SE Tabla 4.1; antes 1,00). **Cambia resultados.** En el terreno sigue en 1,00,
+  el que acompaña a los γR del Anejo de EN 1997-1. Con `gamma_G_fav_hormigon=1.0` se recupera el de EN 1990.
+- **Muro en ménsula: las tierras sobre la puntera pesaban con el γ del relleno del trasdós, del lado inseguro si el relleno pesa más.** Ahora
+  usan el del terreno de delante. **Cambia resultados.**
+- **Factores de talud con drenaje, del lado inseguro** en el término de cohesión y, por encima de unos 18°, en los otros dos. Ahora se toma
+  el menor entre los de antes y los del CTE DB SE-C Anejo F. **Cambia resultados.**
+- **Punzonamiento de `losas` en pilares de borde y esquina, del lado inseguro**: solo se usaba β = 1,40 o 1,50. Ahora se toma el momento de
+  equilibrio respecto al centro del perímetro. **Cambia resultados**: losas con pilares en el borde pueden pasar a NO CUMPLE. El
+  ejemplo ha tenido que ganar 1 m de vuelo.
+- **`losas`: pilares entre 2d y algo más de 3d del borde contaban como interiores, del lado inseguro.** Ahora son de borde o esquina si abrir el
+  perímetro lo acorta (EN 1992-1-1 §6.4.2(4)). **Cambia resultados.** Además, si el punzonamiento de borde o esquina cumple, el resultado
+  es INCOMPLETO mientras no se contraste; el ejemplo pasa a INCOMPLETO.
+- Las memorias PDF dicen que los factores de talud se han deducido de valores publicados, no de la fórmula original.
+- `analysis.mat_foundation`: un ciclo en el despegue se daba siempre por convergido, aunque quedaran muelles traccionados.
+- **`services.piles` y `/api/piles/axial`** trataban `layers_qu_kPa` (compresión simple) como cu y daban el doble de resistencia.
+  **Cambia resultados**: ahora cu = qu/2; si el dato es cu, usa `layers_cu_kPa`. Tampoco se cuenta ya el terreno bajo la punta.
+- **Muro en ménsula (`CantileverWallDesigner`)**, errores del lado inseguro:
+  - la sobrecarga sobre el talón ya no cuenta como favorable en deslizamiento y hundimiento; se evalúan todos los casos;
+  - Anejo español por defecto (γR;v 2,15 o 1,85 en vez de 1,40; γR;e 2,00). **Cambia resultados**: con `annex=NationalAnnex.EU_RECOMMENDED` se recupera el 1,40;
+  - agua: subpresión en la base, empuje de agua en el alzado, nivel delante del muro y peso sumergido;
+  - talud: altura del trasdós virtual y cuña de relleno sobre el talón;
+  - forma de la zapata: muro indefinido en vez de una faja de 10 m, que daba s_q de hasta 1,2;
+  - cohesión en el ancho eficaz, y deslizamiento sin drenaje con cu y el límite 0,4·V;
+  - esfuerzos en talón y puntera con cargas y reacción del mismo caso (antes no estaban en equilibrio);
+  - `DA2*` era idéntico a `DA2`; ahora aplica los coeficientes a los efectos en hundimiento.
+- **`services.walls`** ignoraba la resistencia del hormigón introducida (`f_ck` en vez de `fck`).
+
+- **Instalación**: `pip install foundationcalc` no se podía importar porque numpy no figuraba como dependencia.
+- **Despegue biaxial** en `services.footings` y `analysis.base_pressure`: usaban Navier fuera del núcleo y subestimaban q_max
+  (4·N/A en vez de 6·N/A con e = L/4 en los dos ejes). Ahora se resuelve el contacto sin tracciones.
+- **handcalcs 2** eliminó el decorador que usa `memos.zapata_ec7`: se limita a `<2` y la memoria funciona también sin él.
 
 - **Punzonamiento con momento (EN 1992-1-1 §6.4.4(2), Ec. 6.51).** `punching_shear_check` no admitía momento y usaba el
   β de posición (1,15 en pilar interior); la cadena `foundation_chain_from_etabs` y la página de escritorio conocían la

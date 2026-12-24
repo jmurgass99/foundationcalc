@@ -12,7 +12,8 @@ try:
 except ImportError:
     _HAS_HANDCALCS = False
     def handcalc(*args, **kwargs):
-        def deco(f): return f
+        # Mismo contrato que handcalcs: (latex, valores)
+        def deco(f): return lambda *a, **k: ("", f(*a, **k))
         return deco
 
 

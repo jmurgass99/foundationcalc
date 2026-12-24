@@ -50,6 +50,7 @@ def test_bearing_capacity_page_constructs(tk_root):
 
 
 def test_pages_mvc_re_export():
+    pytest.importorskip("tkinter")
     from foundationcalc.desktop.pages_mvc import (
         IsolatedFootingPage, MononobeOkabePage, BearingCapacityPage,
     )

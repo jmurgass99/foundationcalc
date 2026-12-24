@@ -24,12 +24,22 @@ Sign convention: x measured from the toe (front face of the wall);
 positive moments cause tension at the inner face (stem) / top (heel) /
 bottom (toe). All loads per metre run of wall length.
 
+Load cases (persistent situation). The surcharge may act only behind the heel
+or also on top of it; weights and base uplift take their favourable or
+unfavourable factor. All combinations are evaluated and each check reports the
+worst one, with the structural forces in equilibrium inside each case.
+
+NOT checked here: global (overall) stability, settlement, reinforcement,
+seismic action and the shear key. `RetainingWallCheck.avisos` says so.
+
 Theory: docs/theory/06_retaining_walls.md.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
+from itertools import product
 from typing import List, Optional, Tuple
 
 from pydantic import BaseModel, Field, model_validator
@@ -37,16 +47,15 @@ from pydantic import BaseModel, Field, model_validator
 from ..analysis.bearing_capacity import (
     BearingCapacityFormula,
     drained_bearing_capacity,
+    design_slope_factors,
     undrained_bearing_capacity,
 )
 from ..analysis.earth_pressure import (
     Ka_coulomb,
     Ka_rankine_inclined,
-    active_thrust,
-    at_rest_thrust,
     passive_thrust,
 )
-from ..codes.eurocode7 import DesignApproach, LimitState, get_partial_factors
+from ..codes.eurocode7 import DesignApproach, LimitState, NationalAnnex, get_partial_factors
 from ..core.geometry import RectangularFoundation
 from ..core.material import Concrete
 from ..core.soil import SoilLayer
@@ -133,7 +142,14 @@ class RetainingWallLoading(BaseModel):
     backfill: SoilLayer
     foundation_soil: SoilLayer
     surcharge_q: float = Field(0.0, ge=0, description="Uniform surcharge on backfill, kN/m²")
-    water_height: float = Field(0.0, ge=0, description="Water-table height above base, m")
+    water_height: float = Field(0.0, ge=0,
+        description="Water level in the backfill above the base underside, m (0 = drained)")
+    water_height_front: float = Field(0.0, ge=0,
+        description="Water level in front of the wall above the base underside, m")
+    water_depth_below_base: Optional[float] = Field(None, ge=0,
+        description="Depth of the water table under the base, m, when water_height = 0")
+    front_unit_weight: Optional[float] = Field(None, gt=0,
+        description="Unit weight of the soil beside the base; None = foundation_soil")
     backfill_slope_deg: float = Field(0.0, ge=-30, le=30,
         description="Backfill slope angle α (deg). Used as δ on the virtual "
                     "back in Rankine analysis.")
@@ -152,6 +168,12 @@ class RetainingWallLoading(BaseModel):
     @property
     def gamma_w(self) -> float:
         return 9.81  # kN/m^3
+
+    @model_validator(mode="after")
+    def _check_water(self):
+        if self.water_height_front > self.water_height:
+            raise ValueError("water_height_front must be <= water_height")
+        return self
 
 
 # ---------------------------------------------------------------------------
@@ -210,8 +232,21 @@ class RetainingWallCheck:
     M_toe: float
     V_toe: float
 
+    # Case governing bearing (`actions` is the one governing sliding)
+    bearing_actions: Optional[WallActionResult] = None
+    gamma_Rv: float = 1.0
+    annex: str = ""
+    avisos: List[str] = field(default_factory=list)
+
+    @property
+    def estado(self) -> str:
+        """Never «CUMPLE»: reinforcement, overall stability and settlement are not
+        checked here. `foundationcalc.muros.comprobar_muro` does the full check."""
+        return "INCOMPLETO" if self.all_ok else "NO CUMPLE"
+
     @property
     def all_ok(self) -> bool:
+        """Only bearing, sliding and overturning; see `estado`."""
         return (
             self.bearing_utilization <= 1.0
             and self.sliding_utilization <= 1.0
@@ -234,13 +269,25 @@ class CantileverWallDesigner:
         design_approach: DesignApproach = DesignApproach.DA2,
         bearing_formula: BearingCapacityFormula = BearingCapacityFormula.CHEN_EC7,
         include_passive_in_front: bool = False,
+        annex: NationalAnnex = NationalAnnex.SPAIN,
+        structure_type: str = "building",
     ):
+        """``annex`` is Spain by default (AN/UNE-EN 1997-1: γR;v = 2.15 for
+        ``structure_type="building"``, 1.85 for ``"other"``); pass
+        ``NationalAnnex.EU_RECOMMENDED`` for the recommended 1.40."""
+        if structure_type not in ("building", "other"):
+            raise ValueError("structure_type must be 'building' or 'other'")
         self.geo = geometry
         self.load = loading
         self.concrete = concrete
         self.da = design_approach
         self.bearing_formula = bearing_formula
         self.include_passive = include_passive_in_front
+        self.annex = annex
+        self.structure_type = structure_type
+
+    def _pf(self, limit_state: LimitState):
+        return get_partial_factors(self.da, limit_state, self.annex, self.structure_type)
 
     # ---------------------------------------------------------- self-weights
     def _self_weight_components(self) -> List[Tuple[str, float, float]]:
@@ -253,79 +300,129 @@ class CantileverWallDesigner:
         # 1. Base slab — rectangular, centroid at B/2
         W_base = g.B * g.base_thickness * gc
         items.append(("base", W_base, g.B / 2.0))
-        # 2. Stem (rectangular for now — taper handled approximately)
+        # 2. Stem: trapezium with a vertical back face, like the backfill below
         avg_stem = 0.5 * (g.stem_top + g.stem_bottom)
         W_stem = avg_stem * g.H * gc
-        x_stem = g.toe + g.stem_bottom / 2.0  # centroid of stem base
+        a, b = g.stem_top, g.stem_bottom
+        x_stem = g.toe + b - (a * a + a * b + b * b) / (3.0 * (a + b))
         items.append(("stem", W_stem, x_stem))
         # 3. Backfill over the heel
-        W_fill = g.heel * g.H * gamma_soil
+        #    (saturated below the water level; water inside it weighs too, the
+        #    uplift on the base underside is a separate action)
+        W_fill = g.heel * self._backfill_vertical_stress()
         x_fill = g.toe + g.stem_bottom + g.heel / 2.0
         items.append(("backfill_heel", W_fill, x_fill))
+        #    Wedge between the horizontal through the stem top and the slope
+        rise = g.heel * math.tan(math.radians(self.load.backfill_slope_deg))
+        if rise != 0.0:
+            items.append(("backfill_slope", 0.5 * g.heel * rise * gamma_soil,
+                          g.toe + g.stem_bottom + 2.0 * g.heel / 3.0))
         # 4. Surcharge above the heel (variable load)
         if self.load.surcharge_q > 0:
             W_surcharge = g.heel * self.load.surcharge_q
             items.append(("surcharge_heel", W_surcharge, x_fill))
         # 5. Soil over the toe (if any embedment)
         if g.embedment_front > 0:
-            W_toe_soil = g.toe * g.embedment_front * gamma_soil
+            W_toe_soil = g.toe * g.embedment_front * self._front_gamma
             items.append(("soil_toe", W_toe_soil, g.toe / 2.0))
         return items
 
+    @property
+    def _front_gamma(self) -> float:
+        """Unit weight of the soil over the toe: the ground in front, not the backfill, when it is given."""
+        return self.load.front_unit_weight or self.load.backfill.unit_weight
+
+    def _backfill_vertical_stress(self) -> float:
+        """Total vertical stress of the backfill on top of the heel, kPa."""
+        soil, H = self.load.backfill, self.geo.H
+        wet = min(max(self.load.water_height - self.geo.base_thickness, 0.0), H)
+        return soil.unit_weight * (H - wet) + (soil.saturated_unit_weight or soil.unit_weight) * wet
+
     # ----------------------------------------------------- earth-pressure
     def _virtual_back_height(self) -> float:
-        """Height of the virtual vertical plane behind the wall (back of heel)."""
-        return self.geo.H + self.geo.base_thickness
+        """Height of the plane that receives the thrust, from the base underside.
+
+        On the virtual back the ground surface has already risen heel·tan α.
+        """
+        g = self.geo
+        rise = 0.0
+        if self.load.analysis_method == "rankine_virtual_back":
+            rise = g.heel * math.tan(math.radians(self.load.backfill_slope_deg))
+        return g.H + g.base_thickness + rise
+
+    def _phi_d(self, gamma_phi: float) -> float:
+        """Design friction angle: tan φ_d = tan φ_k/γ_φ (EN 1997-1 §2.4.6.2), degrees."""
+        return math.degrees(math.atan(math.tan(math.radians(self.load.backfill.friction_angle)) / gamma_phi))
+
+    # Least earth pressure, as a fraction of the effective vertical stress
+    min_pressure_ratio: float = 0.0
+
+    def _earth_resultant(self, K: float, height: float, water: float, c: float = 0.0) -> Tuple[float, float]:
+        """(P, M about the foot) of K·σ'v − 2c√K over ``height`` with water up to ``water``.
+
+        Tension is not transmitted: above the depth of the tension crack the pressure is zero.
+
+        Below the water level γ' = γ_sat − γ_w; if γ_sat is unknown the full γ
+        is kept, which overestimates the thrust.
+        """
+        soil = self.load.backfill
+        hw = min(water, height)
+        dry = height - hw
+        g_sub = soil.effective_unit_weight(below_water=True, gamma_w=self.load.gamma_w)
+        k_min = self.min_pressure_ratio
+        if c > 0:
+            # max(K·σ' − 2c√K, k_min·σ') = k_min·σ' + max((K − k_min)·σ' − 2c√K, 0)
+            less = 2.0 * c * math.sqrt(max(K, 1e-12))
+            P, M = self._earth_resultant(0.0, height, water)
+            sv, foot, K = 0.0, height, max(K - k_min, 0.0)   # σ'v at the top of the segment; its height above the foot
+            for g, h in ((soil.unit_weight, dry), (g_sub, hw)):
+                p0, p1 = K * sv - less, K * (sv + g * h) - less
+                sv, foot = sv + g * h, foot - h
+                if p1 <= 0:
+                    continue
+                y = h if p0 >= 0 else h * p1 / (p1 - p0)   # loaded height
+                p0 = max(p0, 0.0)
+                P += (p0 + p1) / 2 * y
+                M += (p0 + p1) / 2 * y * foot + p0 * y ** 2 / 2 + (p1 - p0) * y ** 2 / 6
+            return P, M
+        K = max(K, k_min)
+        top = K * soil.unit_weight * dry                 # σ'h at the water level
+        P1, P2, P3 = 0.5 * top * dry, top * hw, 0.5 * K * g_sub * hw ** 2
+        return P1 + P2 + P3, P1 * (hw + dry / 3.0) + P2 * hw / 2.0 + P3 * hw / 3.0
 
     def _active_thrust_parts(self, gamma_phi: float = 1.0, gamma_c: float = 1.0) -> dict:
-        """Characteristic active thrust split into earth and surcharge parts.
+        """Characteristic active thrust split into earth (γ_G) and surcharge (γ_Q) parts.
 
-        Routes to either:
-        - **Rankine on the virtual back**: K_a of Rankine for a backfill
-          inclined α (`Ka_rankine_inclined`), thrust parallel to the slope.
-          For α = 0 the thrust is purely horizontal.
-        - **Coulomb on the actual stem back**: thrust inclined at δ_w
-          from the back-face normal.
-        The vertical components are added to the stabilising forces.
-
-        The surcharge part is a VARIABLE action and is returned separately so
-        that it can take γ_Q (EN 1990); the earth part takes γ_G.
-
-        DEFECTO CORREGIDO (1.1.0): la rama Rankine prometía «K_a from the
-        slope-corrected formula» pero llamaba a `active_thrust` con
-        `use_coulomb=False`, que ignora α: con φ = 30° y α = 20° usaba
-        K_a = 0,333 en vez de 0,414 (−20 % de empuje). Y el empuje de la
-        sobrecarga se mayoraba con γ_G como si fuera permanente.
+        - **Rankine on the virtual back**: `Ka_rankine_inclined`, thrust
+          parallel to the slope; its vertical part acts at the heel end.
+        - **Coulomb on the actual stem back**: thrust inclined δ. With a heel
+          the friction on the stem is internal to the block wall + soil over
+          the heel, whose full weight is already counted, so the vertical part
+          is only added when there is no heel.
         """
-        import math
         H_v = self._virtual_back_height()
-        # Design strength of the backfill (set M of the design approach):
-        # tan φ_d = tan φ_k/γ_φ, c_d = c_k/γ_c (EN 1997-1 §2.4.6.2).
-        phi = math.degrees(math.atan(math.tan(math.radians(self.load.backfill.friction_angle)) / gamma_phi))
-        gamma = self.load.backfill.unit_weight
+        phi = self._phi_d(gamma_phi)
         alpha = self.load.backfill_slope_deg
         c = self.load.backfill.cohesion / gamma_c
-        q = self.load.surcharge_q
-
         if self.load.analysis_method == "rankine_virtual_back":
             K = Ka_rankine_inclined(phi, alpha)
             incl = math.radians(alpha)          # thrust parallel to the slope
+            vertical = 1.0
         else:
             delta = phi * self.load.delta_over_phi
             K = Ka_coulomb(phi, delta, 90.0, alpha)
             incl = math.radians(delta)          # δ_w from the back-face normal
+            vertical = 1.0 if self.geo.heel == 0 else 0.0
 
-        P_earth = 0.5 * K * gamma * H_v ** 2
-        P_coh = -2.0 * c * math.sqrt(max(K, 1e-12)) * H_v
-        P_earth = P_earth + max(P_coh, -P_earth)   # same clamp as active_thrust
-        P_surch = K * q * H_v
+        P_earth, M_earth = self._earth_resultant(K, H_v, self.load.water_height, c)
+        P_surch = K * self.load.surcharge_q * H_v
         return {
             "K": K,
             "P_h_earth": P_earth * math.cos(incl),
-            "P_v_earth": P_earth * math.sin(incl),
-            "z_earth": H_v / 3.0,
+            "P_v_earth": vertical * P_earth * math.sin(incl),
+            "z_earth": M_earth / P_earth if P_earth > 0 else 0.0,
             "P_h_surch": P_surch * math.cos(incl),
-            "P_v_surch": P_surch * math.sin(incl),
+            "P_v_surch": vertical * P_surch * math.sin(incl),
             "z_surch": H_v / 2.0,
         }
 
@@ -339,295 +436,329 @@ class CantileverWallDesigner:
         return P_h, P_v, z
 
     def _water_thrust(self) -> Tuple[float, float]:
-        """(P_w, lever_arm_about_toe)."""
-        H_w = self.load.water_height
-        if H_w <= 0:
+        """Net horizontal water thrust (back minus front) and its lever arm above the base."""
+        hb, hf = self.load.water_height, self.load.water_height_front
+        P = 0.5 * self.load.gamma_w * (hb ** 2 - hf ** 2)
+        if P <= 0:
             return 0.0, 0.0
-        P_w = 0.5 * self.load.gamma_w * H_w ** 2
-        lever = H_w / 3.0
-        return P_w, lever
+        return P, self.load.gamma_w * (hb ** 3 - hf ** 3) / 6.0 / P
+
+    def _uplift_pressure(self, x: float) -> float:
+        """Water pressure under the base, linear from the front level to the back level, kPa."""
+        hb, hf = self.load.water_height, self.load.water_height_front
+        return self.load.gamma_w * (hf + (hb - hf) * x / self.geo.B)
+
+    def _uplift(self) -> Tuple[float, float]:
+        """(U, lever arm about the toe) of the uplift on the base underside."""
+        B, u0, u1 = self.geo.B, self._uplift_pressure(0.0), self._uplift_pressure(self.geo.B)
+        U = 0.5 * (u0 + u1) * B
+        return U, (B ** 2 * (u0 + 2.0 * u1) / 6.0 / U if U > 0 else 0.0)
+
+    def _foundation_gamma(self) -> float:
+        """Unit weight in the N_γ term: submerged with water at or above the base,
+        interpolated over a depth B when the water table is below it."""
+        soil, zw = self.load.foundation_soil, self.load.water_depth_below_base
+        sub = (soil.saturated_unit_weight or soil.unit_weight) - self.load.gamma_w
+        if self.load.water_height > 0:
+            return sub
+        if zw is None or zw >= self.geo.B:
+            return soil.unit_weight
+        return sub + (soil.unit_weight - sub) * zw / self.geo.B
 
     def _passive_thrust_front(self) -> Tuple[float, float]:
-        """Passive resistance in front of the toe (optional)."""
-        if not self.include_passive or self.geo.embedment_front <= 0:
+        """Passive resistance in front of the base (optional).
+
+        EN 1997-1 §9.3.2.2: the ground in front is lowered 10 % of the retained
+        height, up to 0.5 m.
+        """
+        g = self.geo
+        D = g.embedment_front + g.base_thickness
+        h = D - min(0.1 * max(g.H_total - D, 0.0), 0.5)
+        if not self.include_passive or h <= 0:
             return 0.0, 0.0
-        res = passive_thrust(
-            H=self.geo.embedment_front,
-            gamma=self.load.foundation_soil.unit_weight,
-            phi_deg=self.load.foundation_soil.friction_angle,
-            c_prime=self.load.foundation_soil.cohesion,
-        )
+        soil = self.load.foundation_soil
+        gamma = soil.unit_weight if self.load.water_height <= 0 else self._foundation_gamma()
+        res = passive_thrust(H=h, gamma=gamma, phi_deg=soil.friction_angle, c_prime=soil.cohesion)
         return res.thrust_P, res.point_of_application_z
 
     # -------------------------------------------------- factored ULS actions
-    def _factored_actions(self) -> WallActionResult:
-        pf = get_partial_factors(self.da, LimitState.GEO)
-        gG_unfav = pf.actions.gamma_G_unfav
-        gG_fav = pf.actions.gamma_G_fav
-        gQ = pf.actions.gamma_Q_unfav
+    def _factored_actions(
+        self,
+        weight_factor: Optional[float] = None,
+        uplift_factor: Optional[float] = None,
+        surcharge_on_heel: bool = False,
+        factors: Optional[Tuple[float, float]] = None,
+    ) -> WallActionResult:
+        """Design actions at the base for one load case.
 
-        # Self-weights — γG_fav for stabilising
-        sw = self._self_weight_components()
-        V_stb = 0.0
-        M_stb = 0.0
+        Default case: minimum vertical load (weights × γ_G,fav, uplift ×
+        γ_G,unfav, surcharge only behind the heel). ``factors`` = (γ_G, γ_Q)
+        replaces the ULS factors, weights included, with φ'_k.
+        """
+        act = self._pf(LimitState.GEO).actions
+        soil = self._pf(LimitState.GEO).soil
+        gG, gQ = factors or (act.gamma_G_unfav, act.gamma_Q_unfav)
+        wf = gG if factors else act.gamma_G_fav if weight_factor is None else weight_factor
+        uf = gG if uplift_factor is None else uplift_factor
+
+        V = M_stb = M_dst = H = 0.0
         components: List[Tuple[str, float, float, float]] = []
-        for name, W, lever in sw:
-            # Surcharge over heel is variable, factor with γQ but stabilising
-            factor = gQ if name == "surcharge_heel" else gG_fav
-            W_d = factor * W
-            V_stb += W_d
-            M_stb += W_d * lever
-            components.append((name, W_d, 0.0, lever))
 
-        # Active thrust (destabilising) on the virtual back: γG_unfav on the
-        # earth part (permanent), γQ on the surcharge part (variable).
-        tp = self._active_thrust_parts(pf.soil.gamma_phi, pf.soil.gamma_c)
-        P_h_d = gG_unfav * tp["P_h_earth"] + gQ * tp["P_h_surch"]
-        P_v_d = gG_unfav * tp["P_v_earth"] + gQ * tp["P_v_surch"]
-        # P_v acts downward on the heel — adds to stabilising V, M_stb
-        V_stb_extra = P_v_d
-        M_stb += P_v_d * self.geo.x_back_of_heel
-        components.append(("active_Pv", P_v_d, 0.0, self.geo.x_back_of_heel))
-        # Lever arms measured from the base bottom (full virtual height)
-        M_dst = (gG_unfav * tp["P_h_earth"] * tp["z_earth"]
-                 + gQ * tp["P_h_surch"] * tp["z_surch"])
-        z_P_above_base = M_dst / P_h_d if P_h_d > 0 else 0.0
-        components.append(("active_Ph", 0.0, P_h_d, z_P_above_base))
+        def add(name: str, Fv: float, Fh: float, lever: float) -> None:
+            nonlocal V, H, M_stb, M_dst
+            V += Fv
+            H += Fh
+            if Fh != 0.0:
+                M_dst += Fh * lever
+            elif Fv >= 0.0:
+                M_stb += Fv * lever
+            else:
+                M_dst -= Fv * lever
+            components.append((name, Fv, Fh, lever))
 
-        # Water thrust (γG_unfav)
+        for name, W, lever in self._self_weight_components():
+            if name == "surcharge_heel":
+                if surcharge_on_heel:
+                    add(name, gQ * W, 0.0, lever)
+            else:
+                add(name, wf * W, 0.0, lever)
+
+        tp = self._active_thrust_parts() if factors else self._active_thrust_parts(soil.gamma_phi, soil.gamma_c)
+        add("active_Pv", gG * tp["P_v_earth"] + gQ * tp["P_v_surch"], 0.0, self.geo.x_back_of_heel)
+        P_h = gG * tp["P_h_earth"] + gQ * tp["P_h_surch"]
+        M_h = gG * tp["P_h_earth"] * tp["z_earth"] + gQ * tp["P_h_surch"] * tp["z_surch"]
+        add("active_Ph", 0.0, P_h, M_h / P_h if P_h > 0 else 0.0)
         P_w, z_w = self._water_thrust()
         if P_w > 0:
-            P_w_d = gG_unfav * P_w
-            M_dst += P_w_d * z_w
-            components.append(("water", 0.0, P_w_d, z_w))
-        else:
-            P_w_d = 0.0
+            add("water", 0.0, gG * P_w, z_w)
+        U, x_u = self._uplift()
+        if U > 0 and uf > 0:
+            add("uplift", -uf * U, 0.0, x_u)
 
-        V_d = V_stb + V_stb_extra
-        H_d = P_h_d + P_w_d
+        x_R = (M_stb - M_dst) / V if V > 0 else 0.0
+        return WallActionResult(V_d=V, H_d=H, M_dst=M_dst, M_stb=M_stb, x_R=x_R,
+                                e_x=self.geo.B / 2.0 - x_R, qty_components=components)
 
-        # Distance from toe to resultant on base plane
-        # Sum of moments about toe (V·x) — we want where the net resultant crosses
-        x_R = (M_stb - M_dst) / V_d if V_d > 0 else 0.0
-        e_x = self.geo.B / 2.0 - x_R
-
-        return WallActionResult(
-            V_d=V_d, H_d=H_d, M_dst=M_dst, M_stb=M_stb,
-            x_R=x_R, e_x=e_x, qty_components=components,
-        )
+    def _cases(self) -> List[Tuple[float, float, bool]]:
+        """(weight factor, uplift factor, surcharge on the heel) of every load case."""
+        a = self._pf(LimitState.GEO).actions
+        factors = sorted({a.gamma_G_fav, a.gamma_G_unfav})
+        uplift = factors if self.load.water_height > 0 else [a.gamma_G_unfav]
+        q = (False, True) if self.load.surcharge_q > 0 else (False,)
+        return list(product(factors, uplift, q))
 
     # ------------------------------------------------ structural critical sections
-    def _structural_forces(self, actions: WallActionResult) -> dict:
-        """Bending moments and shears at the three critical sections."""
-        import math
+    def _stem_forces(self, factors: Optional[Tuple[float, float]] = None) -> Tuple[float, float]:
+        """(M, V) at the stem base: earth, surcharge and water on the stem height H.
+
+        ``factors`` = (γ_G, γ_Q) replaces the ULS factors, with φ'_k (used for
+        serviceability). The favourable effect of cohesion is left out.
+        """
+        pf = self._pf(LimitState.STR)
+        gG, gQ = factors or (pf.actions.gamma_G_unfav, pf.actions.gamma_Q_unfav)
+        phi = self._phi_d(1.0 if factors else pf.soil.gamma_phi)
+        alpha, H = self.load.backfill_slope_deg, self.geo.H
+        if self.load.use_coulomb:
+            K = Ka_coulomb(phi, phi * self.load.delta_over_phi, 90.0, alpha)
+        else:
+            K = Ka_rankine_inclined(phi, alpha)
+        hw = min(max(self.load.water_height - self.geo.base_thickness, 0.0), H)
+        P, M = self._earth_resultant(K, H, hw)
+        q, gw = K * self.load.surcharge_q, self.load.gamma_w
+        return (gG * (M + gw * hw ** 3 / 6.0) + gQ * q * H ** 2 / 2.0,
+                gG * (P + gw * hw ** 2 / 2.0) + gQ * q * H)
+
+    def _contact_pressure(self, a: WallActionResult, x: float) -> float:
+        """Effective ground pressure under the base at x from the toe, no tension, kPa.
+
+        Linear inside the core; triangular over a' = 3·(B/2 − |e|) outside it.
+        """
+        V, B, e = a.V_d, self.geo.B, a.e_x
+        if abs(e) <= B / 6.0 + 1e-12:
+            return V / B * (1.0 + 12.0 * e * (B / 2.0 - x) / B ** 2)
+        a_prime = max(3.0 * (B / 2.0 - abs(e)), 1e-6)
+        dist = x if e > 0 else (B - x)
+        return max(2.0 * V / a_prime * (1.0 - dist / a_prime), 0.0)
+
+    def _slab_section(self, a: WallActionResult, wf: float, uf: float, q_heel: bool, side: str,
+                      offset: float = 0.0, gQ: Optional[float] = None) -> Tuple[float, float]:
+        """Signed (M, V) at ``offset`` from the stem face, loads and reaction of the same case.
+
+        ``side="heel"``: positive with tension on top. ``side="toe"``: positive
+        with tension at the bottom.
+        """
         g = self.geo
-        pf = get_partial_factors(self.da, LimitState.STR)
-        phi = math.degrees(math.atan(math.tan(math.radians(self.load.backfill.friction_angle))
-                                     / pf.soil.gamma_phi))
-        gamma = self.load.backfill.unit_weight
-        delta = phi * self.load.delta_over_phi if self.load.use_coulomb else 0.0
-        gG = pf.actions.gamma_G_unfav
-        gQ = pf.actions.gamma_Q_unfav
+        if gQ is None:
+            gQ = self._pf(LimitState.GEO).actions.gamma_Q_unfav
+        heel = side == "heel"
+        length = (g.heel if heel else g.toe) - offset
+        if length <= 0:
+            return 0.0, 0.0
+        w_slab = self.concrete.unit_weight * g.base_thickness
+        if heel:
+            w0 = wf * (w_slab + self._backfill_vertical_stress()) + (gQ * self.load.surcharge_q if q_heel else 0.0)
+            slope = wf * self.load.backfill.unit_weight * math.tan(math.radians(self.load.backfill_slope_deg))
+            # Vertical part of the thrust on the virtual back: hangs from the heel end
+            V = next(c[1] for c in a.qty_components if c[0] == "active_Pv")
+            M = V * length
+        else:
+            w0, slope = wf * (w_slab + self._front_gamma * g.embedment_front), 0.0
+            V = M = 0.0
+        n = 400
+        ds = length / n
+        for i in range(n):
+            s = offset + (i + 0.5) * ds                      # from the stem face outwards
+            x = g.toe + g.stem_bottom + s if heel else g.toe - s
+            f = (w0 + slope * s - self._contact_pressure(a, x) - uf * self._uplift_pressure(x)) * ds
+            V += f
+            M += f * (s - offset)
+        return (M, V) if heel else (-M, -V)
 
-        # --- STEM base: active pressure on the stem only (height H) -----
-        import math
-        H_stem = g.H
-        res_stem = active_thrust(
-            H=H_stem,
-            gamma=gamma,
-            phi_deg=phi,
-            c_prime=self.load.backfill.cohesion / pf.soil.gamma_c,
-            surcharge_q=self.load.surcharge_q,
-            use_coulomb=self.load.use_coulomb,
-            delta_deg=delta,
-            beta_deg=90.0,
-            alpha_deg=0.0,
-        )
-        P_h_stem = gG * res_stem.thrust_P
-        # The lever arm for the stem moment is z_P about the base of the stem
-        # (the section at the top of base slab). z_P is measured from toe of
-        # the virtual back, i.e. from the base bottom — recompute relative to stem base.
-        # For Rankine with surcharge, the moment about stem base:
-        Ka = res_stem.coefficient_K
-        M_earth = gG * 0.5 * Ka * gamma * H_stem ** 2 * (H_stem / 3.0)
-        M_surch = gQ * Ka * self.load.surcharge_q * H_stem * (H_stem / 2.0)
-        M_stem_base = M_earth + M_surch
-        V_stem_base = (
-            gG * 0.5 * Ka * gamma * H_stem ** 2
-            + gQ * Ka * self.load.surcharge_q * H_stem
-        )
+    def _slab_forces(self, actions: WallActionResult, wf: float, uf: float, q_heel: bool) -> dict:
+        """|M|, |V| of heel and toe at the stem faces for one case."""
+        Mh, Vh = self._slab_section(actions, wf, uf, q_heel, "heel")
+        Mt, Vt = self._slab_section(actions, wf, uf, q_heel, "toe")
+        return {"M_heel": abs(Mh), "V_heel": abs(Vh), "M_toe": abs(Mt), "V_toe": abs(Vt)}
 
-        # --- HEEL and TOE: soil reaction under the base -----------------
-        # x is measured from the toe and e_x = B/2 − x_R, so e_x > 0 means
-        # the resultant lies towards the TOE (the usual case). Linear
-        # (Navier) distribution inside the core, triangular over
-        # a' = 3·(B/2 − |e|) from the loaded edge outside it.
-        #
-        # DEFECTO CORREGIDO (1.1.0): la presión en las caras de talón y
-        # puntera se interpolaba con q_avg·(1 + 36·e·(x − B/2)/B²): factor 3
-        # de más y signo cambiado (la presión subía hacia el talón cuando la
-        # resultante iba hacia la puntera). Fuera del núcleo se tomaba
-        # q_peak/2 en las dos caras y el pico se ponía en el borde contrario
-        # al de la resultante. Ahora se integra la distribución real.
-        V = actions.V_d
-        B = g.B
-        e = actions.e_x
+    # --------------------------------------------------------------- checks
+    def _bearing_star(self, uplift: float, q_heel: bool) -> Tuple[Tuple[float, float, float], WallActionResult]:
+        """DA-2*: B' and load inclination from characteristic actions, factors on the effects."""
+        k = self._factored_actions(uplift_factor=uplift, surcharge_on_heel=q_heel, factors=(1.0, 1.0))
+        act = self._pf(LimitState.GEO).actions
+        d = self._factored_actions(act.gamma_G_unfav, uplift, q_heel)
+        _, q_Rd, _ = self._bearing(k)
+        B_eff = self.geo.B - 2.0 * abs(k.e_x)
+        if q_Rd <= 0:
+            return (math.inf, 0.0, math.inf), k
+        q_Ed = d.V_d / B_eff
+        return (q_Ed, q_Rd, q_Ed / q_Rd), k
 
-        def q_soil(x: float) -> float:
-            if abs(e) <= B / 6.0 + 1e-12:
-                return V / B * (1.0 + 12.0 * e * (B / 2.0 - x) / B ** 2)
-            a_prime = max(3.0 * (B / 2.0 - abs(e)), 1e-6)
-            dist = x if e > 0 else (B - x)      # from the loaded edge
-            return max(2.0 * V / a_prime * (1.0 - dist / a_prime), 0.0)
+    # (ξ in degrees, q in kPa) when the ground descends in front of the toe
+    front_slope: Optional[Tuple[float, float]] = None
 
-        # Downward loads over the heel: self-weight slab + backfill + surcharge
-        gc = self.concrete.unit_weight
-        w_slab = gc * g.base_thickness                   # kN/m² of heel
-        w_fill = gamma * g.H                             # kN/m²
-        w_surch = self.load.surcharge_q
-        w_down = gG * w_slab + gG * w_fill + gQ * w_surch
-        n_int = 400
-        x_heel = g.toe + g.stem_bottom
-        M_heel = 0.0
-        V_heel = 0.0
-        if g.heel > 0:
-            dx = g.heel / n_int
-            for i in range(n_int):
-                x = x_heel + (i + 0.5) * dx
-                net_down = w_down - q_soil(x)
-                V_heel += net_down * dx
-                M_heel += net_down * dx * (x - x_heel)
+    def _bearing(self, a: WallActionResult) -> Tuple[float, float, float]:
+        """(q_Ed, q_Rd, utilization) of one case, EN 1997-1 Annex D for a strip."""
+        g, pf, soil = self.geo, self._pf(LimitState.GEO), self.load.foundation_soil
+        B_eff = g.B - 2.0 * abs(a.e_x)
+        if a.V_d <= 0 or B_eff <= 0:
+            return math.inf, 0.0, math.inf          # resultant outside the base
+        # L = 1 km: shape factors of an infinitely long wall. With the 10 m used
+        # before, s_q reached 1.2 and the resistance was overestimated.
+        L = 1000.0
+        strip = RectangularFoundation(length=L * 1000.0, width=g.B * 1000.0,
+                                      thickness=g.base_thickness * 1000.0,
+                                      embedment_depth=(g.embedment_front + g.base_thickness) * 1000.0)
+        overburden = (self.load.front_unit_weight or soil.unit_weight) * (g.embedment_front + g.base_thickness)
+        xi, q_slope = self.front_slope or (0.0, 0.0)
+        kw = dict(foundation=strip, e_x=0.0, e_y=abs(a.e_x), H_load=a.H_d * L,
+                  gamma_Rv=pf.resistance.gamma_Rv)
+        if self.load.drained_design:
+            wedge = soil.model_copy(update={"unit_weight": self._foundation_gamma()})
+            bc = drained_bearing_capacity(
+                soil=wedge, V_load=a.V_d * L,
+                overburden_pressure=max(overburden - self._uplift_pressure(0.0), 0.0) if self.front_slope is None else q_slope,
+                g_factors=design_slope_factors(xi, soil.friction_angle),
+                gamma_phi=pf.soil.gamma_phi, gamma_c=pf.soil.gamma_c,
+                gamma_gamma=pf.soil.gamma_gamma, formula=self.bearing_formula, **kw)
+        else:
+            bc = undrained_bearing_capacity(soil=soil, slope_deg=xi,
+                                            overburden_pressure=overburden if self.front_slope is None else q_slope,
+                                            gamma_cu=pf.soil.gamma_cu, **kw)
+        q_Ed, q_Rd = a.V_d / B_eff, bc.q_ult / pf.resistance.gamma_Rv
+        return q_Ed, q_Rd, q_Ed / max(q_Rd, 1e-6)
 
-        w_down_toe = gG * gc * g.base_thickness + gG * gamma * g.embedment_front
-        M_toe = 0.0
-        V_toe = 0.0
-        if g.toe > 0:
-            dx = g.toe / n_int
-            for i in range(n_int):
-                x = (i + 0.5) * dx
-                net_up = q_soil(x) - w_down_toe
-                V_toe += net_up * dx
-                M_toe += net_up * dx * (g.toe - x)
+    def _sliding(self, a: WallActionResult) -> Tuple[float, float]:
+        """(H_Rd, utilization) of one case, EN 1997-1 §6.5.3 on the effective width."""
+        pf, soil = self._pf(LimitState.GEO), self.load.foundation_soil
+        B_eff = max(self.geo.B - 2.0 * abs(a.e_x), 0.0)
+        V = max(a.V_d, 0.0)
+        if self.load.drained_design:
+            R = (V * math.tan(math.radians(soil.friction_angle)) / pf.soil.gamma_phi
+                 + B_eff * soil.cohesion / pf.soil.gamma_c) / pf.resistance.gamma_Rh
+        else:
+            if soil.undrained_shear_strength is None:
+                raise ValueError("Undrained design needs `undrained_shear_strength` (c_u).")
+            R = min(B_eff * soil.undrained_shear_strength / pf.soil.gamma_cu / pf.resistance.gamma_Rh,
+                    0.4 * V)
+        if self.include_passive:
+            R += self._passive_thrust_front()[0] / pf.resistance.gamma_Re
+        return R, a.H_d / max(R, 1e-6)
 
-        return {
-            "M_stem_base": M_stem_base,
-            "V_stem_base": V_stem_base,
-            "M_heel": abs(M_heel),
-            "V_heel": abs(V_heel),
-            "M_toe": abs(M_toe),
-            "V_toe": abs(V_toe),
-        }
+    def _overturning(self) -> float:
+        """EQU about the toe, from characteristic values (Table A.1 and γ_M of A.2).
+
+        Heel surcharge is favourable and left out; uplift is destabilising.
+        """
+        pf = self._pf(LimitState.EQU)
+        gG_dst, gG_stb = pf.actions.gamma_G_unfav, pf.actions.gamma_G_fav
+        tp = self._active_thrust_parts(pf.soil.gamma_phi, pf.soil.gamma_c)
+        P_w, z_w = self._water_thrust()
+        U, x_u = self._uplift()
+        M_dst = (gG_dst * (tp["P_h_earth"] * tp["z_earth"] + P_w * z_w + U * x_u)
+                 + pf.actions.gamma_Q_unfav * tp["P_h_surch"] * tp["z_surch"])
+        M_stb = gG_stb * (
+            sum(W * x for name, W, x in self._self_weight_components() if name != "surcharge_heel")
+            + tp["P_v_earth"] * self.geo.x_back_of_heel)
+        return M_dst / max(M_stb, 1e-6)
+
+    def _avisos(self) -> List[str]:
+        g, q = self.geo, self.load
+        out = ["No se comprueban estabilidad global, asientos, armado ni sismo."]
+        if g.key_depth > 0:
+            out.append("El tacón bajo la zapata no se tiene en cuenta.")
+        if self.annex == NationalAnnex.SPAIN and self.da not in (DesignApproach.DA2, DesignApproach.DA2_STAR):
+            out.append("El Anejo Nacional español prescribe DA-2 para este estado límite.")
+        if self.da == DesignApproach.DA2:
+            out.append("DA-2 con coeficientes en las acciones: la excentricidad y la inclinación se calculan con el "
+                       "empuje mayorado. DA-2* (en los efectos) da menos aprovechamiento en hundimiento; el Anejo "
+                       "español no dice cuál usar.")
+        need = g.H * math.tan(math.radians(45.0 - q.backfill.friction_angle / 2.0))
+        if q.analysis_method == "rankine_virtual_back" and g.heel < need:
+            out.append(f"Talón de {g.heel:.2f} m, menor que H·tan(45 − φ/2) = {need:.2f} m: la cuña de Rankine "
+                       "corta el alzado y el trasdós virtual es aproximado.")
+        if q.water_height > 0:
+            out.append("Subpresión lineal bajo la base entre los dos niveles de agua; no se comprueba sifonamiento.")
+            if q.backfill.saturated_unit_weight is None:
+                out.append("Sin peso específico saturado del relleno: el empuje usa el peso total bajo el agua "
+                           "(del lado de la seguridad).")
+        return out
 
     # --------------------------------------------------------------- run
     def check(self) -> RetainingWallCheck:
-        actions = self._factored_actions()
-        pf = get_partial_factors(self.da, LimitState.GEO)
-
-        # --- Bearing capacity (effective area method) -----------------
-        # Treat the base as a long strip (L >> B), effective width B' = B - 2|e|
-        B = self.geo.B
-        e = abs(actions.e_x)
-        B_eff = max(B - 2.0 * e, 1e-6)
-        fake_fdn = RectangularFoundation(
-            length=10000.0,            # 10 m strip surrogate
-            width=B * 1000.0,
-            thickness=self.geo.base_thickness * 1000.0,
-            embedment_depth=self.geo.embedment_front * 1000.0 or 1.0,
-        )
-        if self.load.drained_design:
-            bc = drained_bearing_capacity(
-                foundation=fake_fdn,
-                soil=self.load.foundation_soil,
-                e_x=0.0,
-                e_y=e,
-                H_load=actions.H_d * 10.0,   # per 10 m strip
-                V_load=actions.V_d * 10.0,
-                gamma_Rv=pf.resistance.gamma_Rv,
-                gamma_phi=pf.soil.gamma_phi,
-                gamma_c=pf.soil.gamma_c,
-                gamma_gamma=pf.soil.gamma_gamma,
-                formula=self.bearing_formula,
-            )
-        else:
-            bc = undrained_bearing_capacity(
-                foundation=fake_fdn,
-                soil=self.load.foundation_soil,
-                e_x=0.0,
-                e_y=e,
-                H_load=actions.H_d * 10.0,
-                gamma_Rv=pf.resistance.gamma_Rv,
-                gamma_cu=pf.soil.gamma_cu,
-            )
-        q_Ed = actions.V_d / B_eff
-        q_Rd = bc.q_ult / pf.resistance.gamma_Rv
-        bearing_util = q_Ed / max(q_Rd, 1e-6)
-
-        # --- Sliding -------------------------------------------------
-        # DEFECTO CORREGIDO (1.1.0): se dividía el ÁNGULO por γ_φ
-        # (tan(φ/γ_φ)) en vez de la tangente (tan φ_d = tan φ / γ_φ, EN 1997-1
-        # §2.4.6.2), y la resistencia pasiva buscaba un atributo inexistente
-        # (`gamma_R_e`) y caía siempre en 1/1,4 aunque el enfoque fuera DA1
-        # (γ_R;e = 1,0).
-        import math
-        tan_phi_b_d = (math.tan(math.radians(self.load.foundation_soil.friction_angle))
-                       / pf.soil.gamma_phi)
-        R_friction = actions.V_d * tan_phi_b_d
-        R_cohesion = (
-            self.load.foundation_soil.cohesion / pf.soil.gamma_c
-        ) * B
-        R_passive = 0.0
-        if self.include_passive:
-            P_p, _ = self._passive_thrust_front()
-            R_passive = P_p / pf.resistance.gamma_Re
-        H_Rd = (R_friction + R_cohesion) / pf.resistance.gamma_Rh + R_passive
-        sliding_util = actions.H_d / max(H_Rd, 1e-6)
-
-        # --- Overturning (EQU) ----------------------------------------
-        # From CHARACTERISTIC values with the EQU set (EN 1997-1 Table A.1):
-        # γ_G,dst on earth and water thrust, γ_Q,dst on the surcharge thrust,
-        # γ_G,stb on the weights and on the vertical earth component; the
-        # surcharge on the heel is a favourable variable action and is left out.
-        #
-        # DEFECTO CORREGIDO (1.1.0): se multiplicaban por los coeficientes EQU
-        # los componentes YA mayorados con los de GEO (doble mayoración del
-        # empuje: 1,35 × 1,10) y la sobrecarga sobre el talón contaba como
-        # estabilizadora con 1,5 × 0,9.
-        pf_equ = get_partial_factors(self.da, LimitState.EQU)
-        gG_dst = pf_equ.actions.gamma_G_unfav
-        gG_stb = pf_equ.actions.gamma_G_fav
-        gQ_dst = pf_equ.actions.gamma_Q_unfav
-        tp = self._active_thrust_parts(pf_equ.soil.gamma_phi, pf_equ.soil.gamma_c)
-        P_w_k, z_w = self._water_thrust()
-        equ_M_dst = (gG_dst * (tp["P_h_earth"] * tp["z_earth"] + P_w_k * z_w)
-                     + gQ_dst * tp["P_h_surch"] * tp["z_surch"])
-        equ_M_stb = gG_stb * (
-            sum(W * x for name, W, x in self._self_weight_components()
-                if name != "surcharge_heel")
-            + tp["P_v_earth"] * self.geo.x_back_of_heel
-        )
-        overturn_util = equ_M_dst / max(equ_M_stb, 1e-6)
-
-        # --- Structural critical sections -----------------------------
-        struct = self._structural_forces(actions)
-
+        pf = self._pf(LimitState.GEO)
+        worst_b = worst_s = None
+        slab = {"M_heel": 0.0, "V_heel": 0.0, "M_toe": 0.0, "V_toe": 0.0}
+        middle_third = True
+        for case in self._cases():
+            a = self._factored_actions(*case)
+            # Undrained bearing works in total stresses: no uplift deducted
+            ab = a if self.load.drained_design else self._factored_actions(case[0], 0.0, case[2])
+            if self.da == DesignApproach.DA2_STAR:
+                b, ab = self._bearing_star(1.0 if self.load.drained_design else 0.0, case[2])
+            else:
+                b = self._bearing(ab)
+            sl = self._sliding(a)
+            if worst_b is None or b[2] > worst_b[0][2]:
+                worst_b = (b, ab)
+            if worst_s is None or sl[1] > worst_s[0][1]:
+                worst_s = (sl, a)
+            middle_third = middle_third and abs(a.e_x) <= self.geo.B / 6.0
+            for k, v in self._slab_forces(a, *case).items():
+                slab[k] = max(slab[k], v)
+        (q_Ed, q_Rd, u_b), act_b = worst_b
+        (H_Rd, u_s), act_s = worst_s
+        M_stem, V_stem = self._stem_forces()
         return RetainingWallCheck(
             design_approach=self.da.value,
-            actions=actions,
-            bearing_q_Ed=q_Ed,
-            bearing_q_Rd=q_Rd,
-            bearing_utilization=bearing_util,
-            sliding_H_Ed=actions.H_d,
-            sliding_H_Rd=H_Rd,
-            sliding_utilization=sliding_util,
+            actions=act_s,
+            bearing_q_Ed=q_Ed, bearing_q_Rd=q_Rd, bearing_utilization=u_b,
+            sliding_H_Ed=act_s.H_d, sliding_H_Rd=H_Rd, sliding_utilization=u_s,
             include_passive=self.include_passive,
-            overturning_utilization=overturn_util,
-            middle_third=abs(actions.e_x) <= self.geo.B / 6.0,
-            M_stem_base=struct["M_stem_base"],
-            V_stem_base=struct["V_stem_base"],
-            M_heel=struct["M_heel"],
-            V_heel=struct["V_heel"],
-            M_toe=struct["M_toe"],
-            V_toe=struct["V_toe"],
+            overturning_utilization=self._overturning(),
+            middle_third=middle_third,
+            M_stem_base=M_stem, V_stem_base=V_stem, **slab,
+            bearing_actions=act_b, gamma_Rv=pf.resistance.gamma_Rv, annex=self.annex.value,
+            avisos=self._avisos(),
         )
 
 

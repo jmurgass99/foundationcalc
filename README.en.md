@@ -23,6 +23,27 @@ pip install git+https://github.com/jmurgass99/foundationcalc.git
 
 Optional extras: `numeric` (numpy, scipy, pandas) and `plot` (matplotlib, plotly).
 
+## Isolated footings, start to finish
+
+`foundationcalc-dashboard` (extra `dashboard`) and `foundationcalc-zapatas project.json --csv columns.csv --pdf report.pdf`
+combine the actions, check ground and concrete to EN 1997-1 (DA-2, Spanish National Annex) and EN 1992-1-1, choose size and
+reinforcement, and write a PDF report. Interface and report are in Spanish.
+
+## Cantilever retaining walls
+
+`foundationcalc.muros` and the same web page check cantilever walls: overturning, sliding, bearing, overall stability,
+settlement and reinforcement, with a PDF report. A missing input gives INCOMPLETO, never a pass.
+
+## Piles
+
+`foundationcalc.pilotes` checks groups of equal piles under a rigid cap: bearing, block failure, uplift, downdrag, settlement,
+lateral load, pile reinforcement and caps on 1, 2 or 4 piles. It can also search for the pile length.
+
+## Rafts
+
+`foundationcalc.losas` checks rectangular rafts with columns and walls on elastic ground (subgrade modulus range and layered
+elastic half-space, no tension): bearing, uplift, settlement, reinforcement, cracking, shear and punching.
+
 ## Example
 
 Seismic check of a 4 × 4 × 0.8 m footing at 1.2 m depth on sand (φ = 34°), with N = 990 kN, H = 100 kN and M = 200 kN·m:

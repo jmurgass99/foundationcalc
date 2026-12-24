@@ -65,7 +65,7 @@ def test_pile_axial_alpha_method():
         pytest.skip("services no disponible")
     res = design_pile_axial(PileAxialInput(
         D=0.6, L=15.0,
-        layers_qu_kPa=(100.0,),
+        layers_cu_kPa=(100.0,),
         layers_thickness=(15.0,),
         Nq_tip=9.0,
     ))
