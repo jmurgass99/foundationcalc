@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 from typing import Iterator, NamedTuple
 
-from ..analysis.global_stability import depende_del_fondo
+from ..analysis.global_stability import aviso_del_fondo, depende_del_fondo
 from ..codes.eurocode7 import EC7PartialFactors, LimitState, NationalAnnex, PartialFactorSet
 from ..design.retaining_wall import WallActionResult
 from ..zapatas.calculo import PROF_INFLUENCIA, _comp, _n, _ratio, _sin, origen_phi_base, phi_base
@@ -17,7 +17,7 @@ from ..zapatas.modelo import Comprobacion, Estado, Estrato
 from ..zapatas.sismo import F_cohesivo, F_granular, inercia
 from .calculo import _Disenador
 from .modelo import Muro
-from .terreno import FaltaDato, estabilidad_global
+from .terreno import FaltaDato, estabilidad_global, tope
 
 AGUA = "Hay agua en el trasdós: el empuje sísmico con agua (EN 1998-5, E.6 y E.7) no está programado."
 
@@ -177,13 +177,14 @@ def comprobaciones(m: Muro) -> list[Comprobacion]:
 
     datos = ("sismo_global", "Sismo: estabilidad global", "EN 1998-5 §4.1.3.3")
     try:
-        r, sit = estabilidad_global(m, sismo=True)
+        (r, sit), aviso = estabilidad_global(m, sismo=True), ""
         if r.F >= 1 and any(e.cu is not None for e in m.estratos):      # con cu, F puede depender de hasta dónde se busque
-            hondo = estabilidad_global(m, sismo=True, hondo=2.0)[0].F
-            if hondo < 1:
-                raise FaltaDato(depende_del_fondo(r.F, hondo))
+            h = estabilidad_global(m, sismo=True, hondo=2.0)[0]
+            if h.F < 1:
+                raise FaltaDato(depende_del_fondo(r.F, h.F))
+            aviso = aviso_del_fondo(r.F, h.F, 2 * tope(m))
         out.append(_comp(*datos, [(1 / r.F, 1.0, r.F, sit, f"Bishop con fuerzas de inercia, kh = {_n(0.5 * s.ag * s.S, 3)}; centro ({_n(r.xc)}; {_n(r.yc)}), "
-                                  f"R = {_n(r.R)} m; γM = {_n(s.gamma_phi)} y {_n(s.gamma_cu)}; Rd = F con valores de cálculo; sin amplificación topográfica: si la hay, inclúyela en S")], ""))
+                                  f"R = {_n(r.R)} m; γM = {_n(s.gamma_phi)} y {_n(s.gamma_cu)}; Rd = F con valores de cálculo; sin amplificación topográfica: si la hay, inclúyela en S{aviso}")], ""))
     except FaltaDato as err:
         out.append(_sin(*datos, str(err)))
 

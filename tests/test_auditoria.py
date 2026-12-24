@@ -482,6 +482,35 @@ def test_26_muro_en_arcilla_con_sismo():
     assert ver(Estrato(espesor=5, **arcilla), Estrato(espesor=60, gamma=21, phi=38)).estado.name == "CUMPLE"
 
 
+def test_28_muro_en_arcilla_con_sismo_circulo_tendido():
+    """El pésimo tiene el centro muy alto: al doble de profundidad daba 1,186 (CUMPLE) y hay un círculo con 0,86."""
+    from foundationcalc.muros.sismo import comprobaciones
+    m = Muro(H=2, e_coronacion=.3, e_base=.4, puntera=.8, talon=1, canto=.5, tierras_puntera=.5, relleno=Estrato(espesor=5, gamma=19, gamma_sat=20, phi=30),
+             estratos=[Estrato(espesor=80, gamma=19, gamma_sat=20, phi=26, c=3, cu=40)], sismo=SismoMuro(ag=.3, S=1.2))
+    assert global_muro(m, sismo=True, hondo=2.0)[0].F < 0.861
+    assert next(c for c in comprobaciones(m) if c.clave == "sismo_global").estado.name == "NO_COMPROBADO"
+
+
+def test_30_la_profundidad_declarada_es_la_buscada():
+    """Talud de 8°, más tendido que alto el muro: se buscaba hasta 26,7 m y se declaraban 20,1."""
+    from foundationcalc.muros.terreno import tope
+    m = Muro(H=5, e_coronacion=.3, e_base=.5, puntera=1, talon=2.6, canto=.5, tierras_puntera=.5, relleno=Estrato(espesor=6, gamma=19, phi=30),
+             estratos=[Estrato(espesor=80, gamma=19, phi=26, c=3, cu=60)], sismo=SismoMuro(ag=.2, S=1.2), talud_frontal=TaludFrontal(beta=8, altura=5, berma=0))
+    r = global_muro(m, sismo=True)[0]
+    assert tope(m) == pytest.approx(1.5 * 5 / math.tan(math.radians(8)) / 2)
+    assert r.R - r.yc <= tope(m) + 1e-6
+
+
+def test_29_el_cumple_dice_hasta_que_profundidad():
+    """Con cu = 150 hasta el infinito, F es 1,60; 1,18 al doble de profundidad y 0,85 al triple: el CUMPLE ha de decir hasta dónde vale."""
+    from foundationcalc.zapatas import AccionSismica, Sismo
+    z = Zapata(Lx=3, Ly=2, h=.6, D=2.5, pilar_x=.4, pilar_y=.4, estratos=[Estrato(espesor=60, gamma=19, gamma_sat=21, phi=30, c=10, cu=150)],
+               acciones=[Accion(nombre="G", tipo="G", N=900)], talud_frontal=TaludFrontal(beta=15, altura=10, berma=1, lado="+x"),
+               sismo=Sismo(ag=.2, S=1.2, acciones=[AccionSismica(nombre="E", Vx=0)]))
+    comp = zc._global_sismo(z)
+    assert comp.estado.name == "CUMPLE" and "F baja a 1," in comp.detalle and "m bajo el apoyo" in comp.detalle
+
+
 def test_27_zapata_rigida_el_terreno_no_sale_por_su_frente():
     """Carga hacia el lado contrario al talud: daba 0,72 con un arco que cruzaba el apoyo por delante de la carga."""
     z = Zapata(Lx=2, Ly=2, h=.6, D=.8, pilar_x=.4, pilar_y=.4, estratos=[Estrato(espesor=60, gamma=19, gamma_sat=21, phi=22, c=20)],
