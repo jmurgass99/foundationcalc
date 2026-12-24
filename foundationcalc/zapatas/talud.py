@@ -142,6 +142,12 @@ class Seccion:
         return np.where(hueco, 0.0, c), np.where(hueco, 0.0, t)
 
 
+def tope(z: Zapata, b: float, hondo: float = 1.0) -> float:
+    """Profundidad bajo el apoyo a la que llegan los círculos con sismo; ``b``: lado perpendicular al talud."""
+    escala = z.talud_frontal.altura + z.D + b
+    return 1.5 * hondo * (escala + min(z.talud_frontal.berma, 2 * escala))
+
+
 def buscar(s: Seccion, q: Carga, sin_drenaje: bool, rigida: bool = True, hondo: float = 1.0, **kw) -> CirculoCritico | None:
     """Círculo pésimo entre los que pasan bajo la cimentación y los que solo afectan al talud.
 
@@ -157,7 +163,7 @@ def buscar(s: Seccion, q: Carga, sin_drenaje: bool, rigida: bool = True, hondo: 
     # Puntos que el círculo ha de contener: centro y borde de la cimentación, y centro del talud
     zonas = [(s.b / 2, -z.D, cerca), (0.0, -z.D, cerca), (0.0, -z.D, 0.35 * cerca)] if q.p else []
     zonas += [(-t.berma - largo / 2, -t.altura / 2, max(t.altura, largo / 2)), (-t.berma - 0.1 * largo, -0.1 * t.altura, 0.4 * escala)]
-    fondo = -z.D - 1.5 * hondo * cerca if s.kh else -np.inf
+    fondo = -z.D - tope(z, s.b, hondo) if s.kh else -np.inf
     mejor = None
 
     s.rigida = rigida

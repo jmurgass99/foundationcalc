@@ -170,6 +170,30 @@ def apurar(
     return None if np.isnan(f[0]) else CirculoCritico(float(f[0]), float(xc), float(yc), R, float(xl[0]), float(xr[0]))
 
 
+def aviso_del_fondo(F: float, hondo: float, tope: float) -> str:
+    """Hasta dónde vale un CUMPLE con sismo y φ = 0. ``hondo``: F al doble de profundidad, que llega a ``tope`` bajo el apoyo."""
+    baja = f" (ahí F baja a {hondo:.2f})" if hondo < 0.99 * F else ""
+    return f"; con cu, comprobado hasta {tope:.0f} m bajo el apoyo{baja}: más abajo se supone terreno firme".replace(".", ",")
+
+
+def tendidos(
+    punto: Tuple[float, float], hondura: float, superficie: Funcion, peso: Funcion, resistencia: Funcion,
+    presion: Optional[Funcion] = None, fuerza: Optional[Funcion] = None, inercia: Optional[Funcion] = None, n: int = 25,
+) -> list[CirculoCritico]:
+    """Los ``n`` mejores círculos que contienen ``punto`` y llegan hasta ``hondura`` bajo él, con el centro hasta 40 veces más alto.
+
+    Con φ = 0 e inercia el pésimo es ancho y tendido, con el centro muy por encima de donde lo busca ``circulo_critico``.
+    """
+    x0, y0 = punto
+    d, h, k = (v.ravel() for v in np.meshgrid(hondura * np.linspace(0.15, 1 - 1e-6, 8), hondura * np.geomspace(0.1, 40.0, 16),
+                                              np.linspace(-0.98, 0.98, 13), indexing="ij"))
+    R = h + d
+    xc, yc = x0 + k * np.sqrt(R ** 2 - h ** 2), y0 + h
+    F, xl, xr = bishop(xc, yc, R, x0, superficie, peso, resistencia, presion, n=100, fuerza=fuerza, inercia=inercia)
+    orden = [i for i in np.argsort(F)[:n] if np.isfinite(F[i])]
+    return [CirculoCritico(*(float(v[i]) for v in (F, xc, yc, R, xl, xr))) for i in orden]
+
+
 def depende_del_fondo(F: float, hondo: float) -> str:
     """Motivo de INCOMPLETO cuando, con sismo y φ = 0, F ≥ 1 solo por el tope de profundidad de los círculos."""
     n = lambda v: f"{v:.2f}".replace(".", ",")                  # noqa: E731
@@ -248,4 +272,4 @@ def circulo_por_cuerdas(
     return CirculoCritico(*(float(v[k][0]) for k in (0, 4, 5, 6, 7, 8)))
 
 
-__all__ = ["CirculoCritico", "apurar", "bishop", "circulo_critico", "circulo_por_cuerdas", "cuerda_minima", "depende_del_fondo"]
+__all__ = ["CirculoCritico", "apurar", "aviso_del_fondo", "bishop", "circulo_critico", "circulo_por_cuerdas", "cuerda_minima", "depende_del_fondo", "tendidos"]

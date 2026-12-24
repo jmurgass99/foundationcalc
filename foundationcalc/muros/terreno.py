@@ -8,7 +8,7 @@ from typing import Optional
 
 import numpy as np
 
-from ..analysis.global_stability import CirculoCritico, circulo_critico, circulo_por_cuerdas, cuerda_minima
+from ..analysis.global_stability import CirculoCritico, apurar, circulo_critico, circulo_por_cuerdas, cuerda_minima, tendidos
 from ..analysis.stress import boussinesq_strip_load_dsigma_z
 from ..zapatas.modelo import Estrato
 from .modelo import Muro
@@ -128,6 +128,11 @@ class Seccion:
         return np.unique(np.round(np.concatenate([x, np.linspace(pie - t.altura, 0.0, n)]), 6))
 
 
+def tope(m: Muro) -> float:
+    """Profundidad bajo el apoyo hasta la que se buscan los círculos."""
+    return 1.5 * (m.canto + m.H + (m.talud_frontal.altura if m.talud_frontal else 0.0)) + m.B
+
+
 def estabilidad_global(m: Muro, sismo: bool = False, hondo: float = 1.0) -> tuple[CirculoCritico, str]:
     """Círculo pésimo (DA-3) y situación en que se da: bajo toda la zapata o, con talud delante, también en el propio talud.
 
@@ -155,7 +160,7 @@ def estabilidad_global(m: Muro, sismo: bool = False, hondo: float = 1.0) -> tupl
             zonas.append(((x0 - 1.5 * a, x0 + a), (y0 + 0.02 * a, y0 + 4.0 * a),
                           lambda X, Y, x0=x0, y0=y0: np.hypot(X - x0, Y - y0) + 1e-6, 1.5 * a, x0))
     # Un estrato sin φ' ni cu solo impide el cálculo si algún círculo puede alcanzarlo
-    hondura = hondo * max(zona[3] for zona in zonas)
+    hondura = hondo * max(tope(m), *(zona[3] for zona in zonas))
     for e, _, techo in _limites(m):
         if techo > -(hondura + 1) and e.phi is None and e.cu is None:
             raise FaltaDato(f"Falta φ' o cu en «{e.nombre}».")
@@ -178,6 +183,14 @@ def estabilidad_global(m: Muro, sismo: bool = False, hondo: float = 1.0) -> tupl
                 if r is not None and (mejor is None or r.F < mejor[0].F):
                     mejor = (r, ("sin drenaje" if sin_drenaje else "con drenaje") + (", con sobrecarga" if q else "")
                              + ("" if i < 2 else ", rotura del talud"))
+            if kh and any(e.cu is not None and (sin_drenaje or e.phi is None) for e in m.estratos):
+                # Círculos anchos y tendidos: pasan bajo el talón y el pésimo tiene el centro muy alto
+                args = (s.superficie, lambda x, y: (1 + kv) * s.peso(x, y, q), lambda x, y: s.resistencia(x, y, sin_drenaje), s.presion, corte,
+                        lambda x, y: (kh * s.peso(x, y, q), (s.superficie(x) + y) / 2))
+                partida = tendidos((xB, 0.0), hondura, *args)
+                r = apurar(partida, (xB, 0.0), np.linspace(-6 * hondura, 0.0, 12), *args) if partida else None
+                if r is not None and (mejor is None or r.F < mejor[0].F):
+                    mejor = (r, "sin drenaje" + (", con sobrecarga" if q else ""))
         if t:
             x = s.puntos()
             r = circulo_por_cuerdas(x, x, s.delante, lambda x, y: (1 + kv) * s.peso(x, y), lambda x, y: s.resistencia(x, y, sin_drenaje), s.presion,

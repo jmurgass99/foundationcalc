@@ -37,6 +37,8 @@
 
 ### Corregido
 
+- `muros` con sismo en arcilla (cu): la búsqueda de la estabilidad global no llegaba a los círculos anchos con el centro muy alto (F = 1,19 en vez de 0,84).
+  Un CUMPLE con cu y sismo dice ahora hasta qué profundidad vale. **Cambia resultados**.
 - Sismo junto a un talud en arcilla (cu): la búsqueda llegaba a círculos de kilómetros y F ≈ 0. Ahora tiene tope de profundidad y, si solo cumple
   por ese tope, el resultado es INCOMPLETO; también en `muros`, donde antes daba CUMPLE. **Cambia resultados**.
 - Zapata rígida junto a un talud con la carga hacia el lado contrario: se aceptaban arcos que salían a través de su frente (falso NO CUMPLE).
