@@ -491,6 +491,16 @@ def test_28_muro_en_arcilla_con_sismo_circulo_tendido():
     assert next(c for c in comprobaciones(m) if c.clave == "sismo_global").estado.name == "NO_COMPROBADO"
 
 
+def test_30_la_profundidad_declarada_es_la_buscada():
+    """Talud de 8°, más tendido que alto el muro: se buscaba hasta 26,7 m y se declaraban 20,1."""
+    from foundationcalc.muros.terreno import tope
+    m = Muro(H=5, e_coronacion=.3, e_base=.5, puntera=1, talon=2.6, canto=.5, tierras_puntera=.5, relleno=Estrato(espesor=6, gamma=19, phi=30),
+             estratos=[Estrato(espesor=80, gamma=19, phi=26, c=3, cu=60)], sismo=SismoMuro(ag=.2, S=1.2), talud_frontal=TaludFrontal(beta=8, altura=5, berma=0))
+    r = global_muro(m, sismo=True)[0]
+    assert tope(m) == pytest.approx(1.5 * 5 / math.tan(math.radians(8)) / 2)
+    assert r.R - r.yc <= tope(m) + 1e-6
+
+
 def test_29_el_cumple_dice_hasta_que_profundidad():
     """Con cu = 150 hasta el infinito, F es 1,60; 1,18 al doble de profundidad y 0,85 al triple: el CUMPLE ha de decir hasta dónde vale."""
     from foundationcalc.zapatas import AccionSismica, Sismo

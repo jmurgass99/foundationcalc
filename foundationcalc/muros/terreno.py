@@ -129,8 +129,11 @@ class Seccion:
 
 
 def tope(m: Muro) -> float:
-    """Profundidad bajo el apoyo hasta la que se buscan los círculos."""
-    return 1.5 * (m.canto + m.H + (m.talud_frontal.altura if m.talud_frontal else 0.0)) + m.B
+    """Profundidad bajo el apoyo hasta la que se buscan los círculos, también los del talud si es más tendido que alto el muro."""
+    alto, t = m.canto + m.H, m.talud_frontal
+    if not t:
+        return 1.5 * alto + m.B
+    return max(1.5 * (alto + t.altura) + m.B, 1.5 * max(t.altura, t.altura / math.tan(math.radians(t.beta)) / 2))
 
 
 def estabilidad_global(m: Muro, sismo: bool = False, hondo: float = 1.0) -> tuple[CirculoCritico, str]:
@@ -160,7 +163,8 @@ def estabilidad_global(m: Muro, sismo: bool = False, hondo: float = 1.0) -> tupl
             zonas.append(((x0 - 1.5 * a, x0 + a), (y0 + 0.02 * a, y0 + 4.0 * a),
                           lambda X, Y, x0=x0, y0=y0: np.hypot(X - x0, Y - y0) + 1e-6, 1.5 * a, x0))
     # Un estrato sin φ' ni cu solo impide el cálculo si algún círculo puede alcanzarlo
-    hondura = hondo * max(tope(m), *(zona[3] for zona in zonas))
+    hondura = hondo * tope(m)
+    assert hondura >= max(zona[3] for zona in zonas) - 1e-6      # lo declarado no puede ser menos que lo buscado
     for e, _, techo in _limites(m):
         if techo > -(hondura + 1) and e.phi is None and e.cu is None:
             raise FaltaDato(f"Falta φ' o cu en «{e.nombre}».")
