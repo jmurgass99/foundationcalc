@@ -14,7 +14,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..analysis.global_stability import CirculoCritico, circulo_critico, circulo_por_cuerdas, cuerda_minima
+from ..analysis.global_stability import CirculoCritico, apurar, circulo_critico, circulo_por_cuerdas, cuerda_minima
 from .combinaciones import Comb, _sumar, _unicas, selecciones
 from .modelo import Zapata
 
@@ -68,6 +68,7 @@ class Seccion:
         self.z, self.t = z, z.talud_frontal
         self.g_phi = self.g_cu = z.coeficientes.gamma_M_global
         self.kh = self.kv = 0.0
+        self.rigida = False
         self.b = z.Lx if LADOS[lado][0] == "x" else z.Ly
         self.tan = math.tan(math.radians(self.t.beta))
         self.limites, techo = [], 0.0
@@ -101,7 +102,16 @@ class Seccion:
 
     def peso(self, x, y, q: Carga):
         """Peso total del terreno sobre (x, y), kPa. En la planta de la cimentación, solo el de debajo, más la carga."""
-        return np.where((x >= q.x0) & (x <= q.x1) & (y <= -self.z.D), q.p, 0.0) + (1 + self.kv) * self._tierras(x, y)
+        if np.ndim(x) == 2 and np.shape(x)[1] > 1:              # rebanadas iguales por fila: la fracción cargada de cada una
+            b = np.maximum(x[:, 1:2] - x[:, :1], 1e-9)
+            parte = np.clip(np.minimum(x + b / 2, q.x1) - np.maximum(x - b / 2, q.x0), 0.0, None) / b
+        else:
+            parte = (x >= q.x0) & (x <= q.x1)
+        # En una cimentación rígida solo valen los círculos que abarcan toda la carga: la del borde cuenta entera
+        bajo = y <= -self.z.D
+        if self.rigida and np.ndim(y) == 2:
+            bajo = bajo.any(axis=1, keepdims=True)
+        return q.p * parte * bajo + (1 + self.kv) * self._tierras(x, y)
 
     def inercia(self, x, y):
         """Fuerza sísmica horizontal del terreno de la columna, kPa, y cota de su centro. La de la carga va en Carga.H."""
@@ -147,13 +157,14 @@ def buscar(s: Seccion, q: Carga, sin_drenaje: bool, rigida: bool = True, **kw) -
     zonas += [(-t.berma - largo / 2, -t.altura / 2, max(t.altura, largo / 2)), (-t.berma - 0.1 * largo, -0.1 * t.altura, 0.4 * escala)]
     mejor = None
 
+    s.rigida = rigida
     a0, a1 = (q.x0, q.x1) if rigida and q.p else (0.0, s.b)
 
     def horizontal(xc, yc, R, xl, xr):
         """Momento de H respecto al centro, entre R; solo la parte de la carga que queda sobre el círculo.
 
         No valen los arcos que atraviesan la cimentación: si alcanzan su planta, han de pasar bajo el plano de apoyo, en
-        toda la carga (sin ella, en toda la base) o, si es flexible, en alguna parte.
+        toda la carga (sin ella, en toda la base) o, si es flexible, en alguna parte que llegue hasta el frente.
         """
         cuerda = np.sqrt(np.maximum(R ** 2 - (yc + z.D) ** 2, 0.0)) * (R > yc + z.D)
 
@@ -161,18 +172,35 @@ def buscar(s: Seccion, q: Carga, sin_drenaje: bool, rigida: bool = True, **kw) -
             return np.clip(np.minimum(xc + cuerda, v) - np.maximum(xc - cuerda, u), 0.0, None) / max(v - u, 1e-9)
 
         bajo = cubre(a0, a1)
-        malo = (xr > 1e-3) & (xl < s.b - 1e-3) & (bajo < (1 - 1e-3 if rigida else 1e-3))
+        malo = (xr > 1e-6) & (xl < s.b - 1e-3) & (bajo < (1 - 1e-3 if rigida else 1e-3))
+        if not rigida:                                          # el terreno no sale a través del frente de la losa
+            malo = malo | ((xr > 1e-6) & (xl < s.b - 1e-3) & (xc - cuerda > 1e-3))
         dentro = cubre(q.x0, q.x1) if q.p else 0.0 * bajo
         return np.where(malo, np.nan, q.H * dentro * (yc + z.D) / R)
 
-    for x0, y0, a in zonas:
+    zonas = [(x0, y0, (x0 - 1.5 * a, x0 + a), (y0 + 0.02 * a, y0 + 3.0 * a), 1.5 * a) for x0, y0, a in zonas]
+    if q.p:
+        # Los que apuran el borde de la carga: salen por detrás casi en vertical, con el centro a ras de la superficie
+        for x0 in {q.x1, s.b} if rigida else {q.x0 + k * (q.x1 - q.x0) for k in (0.5, 0.8, 1.0)}:
+            for a in (x0 + z.D, escala):
+                zonas.append((x0, -z.D, (x0 - 1.5 * a, x0), (1e-3, a), 0.5 * a))
+    hallados = []
+    for x0, y0, cx, cy, hondo in zonas:
         r = circulo_critico(
-            (x0 - 1.5 * a, x0 + a), (y0 + 0.02 * a, y0 + 3.0 * a), lambda X, Y: np.hypot(X - x0, Y - y0) + 1e-6, 1.5 * a, x0,
+            cx, cy, lambda X, Y: np.hypot(X - x0, Y - y0) + 1e-6, hondo, x0,
             s.superficie, lambda x, y: s.peso(x, y, q), lambda x, y: s.resistencia(x, y, sin_drenaje), s.presion,
-            fuerza=horizontal, inercia=s.inercia if s.kh else None, **kw)
+            fuerza=horizontal, inercia=s.inercia if s.kh else None, yc_min=1e-3 if cy[0] == 1e-3 else -np.inf, **kw)
+        if r is not None:
+            hallados.append(r)
         if r is not None and (mejor is None or r.F < mejor.F):
             mejor = r
     fino = kw.get("refinos", 5) > 2
+    if q.p and fino:
+        x0 = q.x1 if rigida else (q.x0 + q.x1) / 2
+        r = apurar([c for c in hallados if c.x_entrada > x0] or [mejor], (x0, -z.D), s.puntos(24), s.superficie, lambda x, y: s.peso(x, y, q), lambda x, y: s.resistencia(x, y, sin_drenaje),
+                   s.presion, horizontal, s.inercia if s.kh else None, yc_min=1e-3) if hallados else None
+        if r is not None and r.F < mejor.F:
+            mejor = r
     x = s.puntos(24 if fino else 14)
     detras = s.b + escala * np.array([0.02, 0.1, 0.25, 0.5, 1.0, 1.5])
     r = circulo_por_cuerdas(

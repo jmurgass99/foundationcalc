@@ -412,3 +412,35 @@ def test_22_los_circulos_no_atraviesan_la_zapata(ag, indefinido):
                sismo=ag and Sismo(ag=ag, S=1.2, acciones=[AccionSismica(nombre="E", Vx=5)]))
     F = talud.estabilidad_global(z, 200.0, True, combinaciones(z) if ag else None)[0].F
     assert indefinido * .97 < F < indefinido * 1.05
+
+
+def test_24_la_losa_no_deja_salir_el_terreno_por_su_frente():
+    """Losa de 6 m con la carga hacia el lado contrario al talud: daba 0,85 con un arco que cruzaba el hormigón."""
+    z = Zapata(Lx=6, Ly=6, h=.6, D=.8, pilar_x=.4, pilar_y=.4, estratos=[Estrato(espesor=60, gamma=19, phi=22, c=10)],
+               acciones=[Accion(nombre="G", tipo="G", N=900)], talud_frontal=TaludFrontal(beta=15, altura=2, berma=.5, lado="+x"))
+    W = zc.peso(z)
+    z = z.model_copy(update={"acciones": [Accion(nombre="G", tipo="G", N=900, My=-.32 * 6 * (900 + W))]})
+    c = talud.estabilidad_global(z, W, False)[0]
+    assert c.xc - math.sqrt(max(c.R ** 2 - (c.yc + .8) ** 2, 0)) < 2e-3 or c.x_entrada < 1e-3
+    assert 1.05 < c.F < 1.12
+
+
+def test_25_circulos_que_acaban_en_vertical_sobre_la_zapata():
+    """Sin drenaje: el arco sale casi vertical por el hueco sobre la zapata y se descartaba. Daba 1,04 (CUMPLE).
+    Equilibrio de momentos con φ = 0, escrito aparte, en un círculo que pasa por el borde de la carga."""
+    z = Zapata(Lx=3, Ly=2, h=.6, D=2.5, pilar_x=.4, pilar_y=.4, estratos=[Estrato(espesor=60, gamma=19, gamma_sat=21, phi=34, c=20, cu=60)],
+               acciones=[Accion(nombre="G", tipo="G", N=900)], talud_frontal=TaludFrontal(beta=25, altura=2, berma=.5, lado="+x"))
+    W = zc.peso(z)
+    z = z.model_copy(update={"acciones": [Accion(nombre="G", tipo="G", N=900, My=.15 * 3 * (900 + W))]})
+    c, _, _, sit = talud.estabilidad_global(z, W)
+    assert sit == "sin drenaje" and c.F == pytest.approx(0.910, abs=.005)
+    n = 200000
+    b = (c.x_entrada - c.x_salida) / n
+    x = c.x_salida + (np.arange(n) + .5) * b
+    y = c.yc - np.sqrt(c.R ** 2 - (x - c.xc) ** 2)
+    planta = (x >= 0) & (x <= 3)
+    techo = np.where(planta, -2.5, -np.clip((-x - .5) * math.tan(math.radians(25)), 0, 2))
+    p, sen = (900 + W) / (2.1 * 2), (x - c.xc) / c.R
+    motor = ((19 * np.maximum(techo - y, 0) + p * (planta & (x <= 2.1))) * b * sen).sum()
+    resiste = (60 / 1.8 * b / np.sqrt(1 - sen ** 2) * ~(planta & (y > -2.5))).sum()
+    assert c.F == pytest.approx(resiste / motor, rel=3e-3)

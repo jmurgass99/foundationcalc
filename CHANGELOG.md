@@ -37,6 +37,8 @@
 
 ### Corregido
 
+- Taludes sin drenaje: se descartaban círculos válidos que acaban casi en vertical, y la búsqueda perdía precisión en el borde de la carga (en un caso, F = 1,04 en vez de 0,91). **Cambia resultados**.
+- `losas`: junto a un talud ya no se cuentan círculos que saldrían a través del frente de la losa (falso NO CUMPLE).
 - `zapatas`, `losas`: junto a un talud más bajo que la profundidad de apoyo ya no se cuentan círculos que atraviesan la cimentación (falso NO CUMPLE).
 - Taludes: una capa delgada que aflora se busca siempre; antes se descartaba si el talud era alto y podía dar CUMPLE. **Cambia resultados**.
 - Muros: el peso del alzado de espesor variable se aplica en su centro de gravedad, con el trasdós vertical; antes, en el centro de su base.

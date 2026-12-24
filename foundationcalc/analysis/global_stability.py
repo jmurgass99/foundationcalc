@@ -88,8 +88,8 @@ def bishop(
         F = F1
         if fin:
             break
-    # m_α pequeño (salida muy inclinada): la fuerza normal de Bishop pierde sentido
-    ok = ok & ((cos + sen * t / F).min(axis=1, keepdims=True) >= 0.2)
+    # m_α pequeño (salida muy inclinada): la fuerza normal de Bishop pierde sentido. Sin rozamiento no interviene: c·b/cos α es exacto
+    ok = ok & ((cos + sen * t / F >= 0.2) | (t == 0)).all(axis=1, keepdims=True)
     return np.where(ok, F, np.nan)[:, 0], xl[:, 0], xr[:, 0]
 
 
@@ -98,11 +98,13 @@ def circulo_critico(
     radio_minimo: Callable[[np.ndarray, np.ndarray], np.ndarray], hondura: float, x_dentro: float,
     superficie: Funcion, peso: Funcion, resistencia: Funcion, presion: Optional[Funcion] = None,
     puntos: int = 14, refinos: int = 5, fuerza: Optional[Funcion] = None, inercia: Optional[Funcion] = None,
+    yc_min: float = -np.inf,
 ) -> Optional[CirculoCritico]:
     """Círculo de menor F.
 
     Recorre una malla de centros y, en cada uno, radios desde ``radio_minimo``
-    hasta ``hondura`` más; después refina alrededor del mejor. Devuelve
+    hasta ``hondura`` más; después refina alrededor del mejor, sin bajar
+    el centro de ``yc_min``, donde puede estar el mínimo. Devuelve
     ``None`` si ningún círculo es válido.
     """
     mejor: Optional[CirculoCritico] = None
@@ -119,7 +121,7 @@ def circulo_critico(
             mejor = CirculoCritico(*(float(v) for v in (F[i], X[i], Y[i], R[i], xl[i], xr[i])))
             s = float(S[i])
         pasos = [2 * (b - a) / (puntos - 1) for a, b in rangos]
-        rangos = [(mejor.xc - pasos[0], mejor.xc + pasos[0]), (mejor.yc - pasos[1], mejor.yc + pasos[1]),
+        rangos = [(mejor.xc - pasos[0], mejor.xc + pasos[0]), (max(mejor.yc - pasos[1], yc_min), mejor.yc + pasos[1]),
                   (max(s - pasos[2], 0.0), min(s + pasos[2], 1.0))]
     if mejor is None:
         return None
@@ -128,6 +130,44 @@ def circulo_critico(
     if np.isnan(F[0]):
         return mejor
     return CirculoCritico(float(F[0]), mejor.xc, mejor.yc, mejor.R, float(xl[0]), float(xr[0]))
+
+
+def apurar(
+    partida: list[CirculoCritico], punto: Tuple[float, float], salidas: np.ndarray, superficie: Funcion, peso: Funcion, resistencia: Funcion,
+    presion: Optional[Funcion] = None, fuerza: Optional[Funcion] = None, inercia: Optional[Funcion] = None, yc_min: float = 0.0,
+) -> Optional[CirculoCritico]:
+    """Mejora los círculos dados, que contienen ``punto``, por muestreo que se concentra en los mejores (semilla fija).
+
+    El mínimo suele estar en un valle estrecho y oblicuo, pegado al círculo que pasa por ``punto`` (el borde de la carga),
+    que una malla de centros y radios no sigue. Parte también de los que pasan por él y por cada punto de ``salidas``.
+    """
+    x0, y0 = punto
+    v = [(c.F, c.xc, c.yc, c.R - np.hypot(c.xc - x0, c.yc - y0)) for c in partida]
+    L = min(c.R for c in partida)
+    xs = np.asarray(salidas, float)[np.asarray(salidas) < x0 - 1e-3]
+    ys = superficie(xs)
+    for yc in yc_min + L * np.array([0.0, 0.1, 0.4, 1.0]):      # centro equidistante de la salida y del punto
+        v += [(np.inf, xc, yc, 0.0) for xc in (x0 + xs) / 2 + (y0 - ys) * (y0 + ys - 2 * yc) / (2 * (x0 - xs))]
+    v = np.array([f for f in v if f[3] > -1e-3 and f[2] >= yc_min])
+    azar = np.random.default_rng(0)
+    F, P = np.full(len(v), np.inf), v[:, 1:]
+    paso = 0.15 * L
+    for k in range(24):
+        if k == 10:                                             # con pocas rebanadas, el borde de la carga cae a saltos
+            F[:], paso = np.inf, 0.05 * L
+        base = P[azar.integers(0, len(P), 120)]
+        N = base + azar.normal(size=(120, 3)) * (1.2 * P.std(axis=0) + paso * np.array([1.0, 1.0, 0.3]))
+        N = np.concatenate([P[np.isinf(F)], N])
+        N[:, 1], N[:, 2] = np.maximum(N[:, 1], yc_min), np.maximum(N[:, 2], 0.0)
+        f, _, _ = bishop(N[:, 0], N[:, 1], np.hypot(N[:, 0] - x0, N[:, 1] - y0) + N[:, 2] + 1e-6, x0, superficie, peso, resistencia, presion,
+                         n=200 if k < 10 else 1000, fuerza=fuerza, inercia=inercia)
+        P, F = np.concatenate([P[np.isfinite(F)], N]), np.concatenate([F[np.isfinite(F)], np.where(np.isnan(f), 1e9, f)])
+        orden = np.argsort(F, kind="stable")[:25]
+        P, F, paso = P[orden], F[orden], 0.8 * paso
+    xc, yc, g = P[0]
+    R = float(np.hypot(xc - x0, yc - y0) + g + 1e-6)
+    f, xl, xr = bishop([xc], [yc], [R], x0, superficie, peso, resistencia, presion, n=4000, fuerza=fuerza, inercia=inercia)
+    return None if np.isnan(f[0]) else CirculoCritico(float(f[0]), float(xc), float(yc), R, float(xl[0]), float(xr[0]))
 
 
 def cuerda_minima(limites, y_pie: float, y_cor: float, tan: float) -> float:
@@ -174,26 +214,31 @@ def circulo_por_cuerdas(
             break
         if all(abs(r[1][i] - a) + abs(r[2][i] - b) > 0.5 * (b - a) for a, b, _ in semillas):
             semillas.append((r[1][i], r[2][i], r[3][i]))
-    mejor = None
+    finales = []
     for a, b, f in semillas:
+        mejor = None
         paso, razon = 0.25 * (b - a), 1.6
-        for _ in range(refinos + 1):
+        for k in range(refinos + 1):
             v = evaluar(*(m.ravel() for m in np.meshgrid(np.clip(np.linspace(a - paso, a + paso, 5), *cotas[0]),
                                                        np.clip(np.linspace(b - paso, b + paso, 5), *cotas[1]),
-                                                       np.clip(f * np.geomspace(1 / razon, razon, 5), 0.01, 0.6), indexing="ij")))
+                                                       np.clip(f * np.geomspace(1 / razon, razon, 5), 0.01, 0.6), indexing="ij")),
+                        n=100 if k < 2 else 400)
             if v is None:
                 break
             i = int(np.nanargmin(v[0]))
             a, b, f = float(v[1][i]), float(v[2][i]), float(v[3][i])
-            if mejor is None or v[0][i] < mejor[0]:
+            if mejor is None or k == 2 or v[0][i] < mejor[0]:   # al subir de rebanadas, los valores anteriores no son comparables
                 mejor = (float(v[0][i]), a, b, f)
             paso, razon = paso / 2, razon ** 0.5
-    if mejor is None:
+        if mejor is not None:
+            finales.append(mejor)
+    if not finales:
         return None
+    mejor = min(finales)
     v = evaluar(*(np.array([m]) for m in mejor[1:]), n=4000)
     if v is None:
         return None
     return CirculoCritico(*(float(v[k][0]) for k in (0, 4, 5, 6, 7, 8)))
 
 
-__all__ = ["CirculoCritico", "bishop", "circulo_critico", "circulo_por_cuerdas"]
+__all__ = ["CirculoCritico", "apurar", "bishop", "circulo_critico", "circulo_por_cuerdas"]
