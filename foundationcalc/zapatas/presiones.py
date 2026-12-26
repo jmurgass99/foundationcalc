@@ -7,6 +7,9 @@ from typing import NamedTuple
 import numpy as np
 
 
+ACEPTABLE = 1e-6            # desequilibrio máximo de N/V, Mx/(V·Ly) y My/(V·Lx)
+
+
 class Plano(NamedTuple):
     """p(x, y) = max(0, a + b·x + c·y), con origen en el centro de la zapata."""
 
@@ -60,20 +63,28 @@ def resolver(V: float, ex: float, ey: float, Lx: float, Ly: float, n: int = 100)
     def energia(k):
         return 0.5 * np.mean(np.maximum(k @ F, 0.0) ** 2) - k @ obj
 
+    # El error de redondeo de la energía detiene el avance hacia 1e-9; el de la malla (n × n) es mucho mayor que ``ACEPTABLE``.
+    mejor, resto = k, np.inf
     for _ in range(200):
         p = k @ F
         act = p > 0
         r = (F * np.maximum(p, 0.0)).mean(axis=1) - obj
-        if np.abs(r).max() < 1e-9:
+        error = np.abs(r).max()
+        if error < resto:
+            mejor, resto = k, error
+        if error < 1e-9:
             break
         J = (F[:, act] @ F[:, act].T) / X.size + 1e-12 * np.eye(3)
         dk = -np.linalg.solve(J, r)
         paso, e0 = 1.0, energia(k)
         while energia(k + paso * dk) > e0 + 1e-4 * paso * (r @ dk) and paso > 1e-8:
             paso /= 2
+        if paso <= 1e-8:                    # ya no hay bajada que se distinga del redondeo
+            break
         k = k + paso * dk
-    else:
-        raise ValueError("no converge el reparto de presiones (excentricidad extrema)")
+    if resto > ACEPTABLE:
+        raise ValueError("no converge el reparto de presiones")
+    k = mejor
     return Plano(q * k[0], q * k[1] / Lx, q * k[2] / Ly, Lx, Ly)
 
 

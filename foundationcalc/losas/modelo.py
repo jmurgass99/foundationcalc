@@ -124,6 +124,8 @@ class Losa(_Base):
         nombres = [a.nombre for a in self.apoyos]
         if len(set(nombres)) != len(nombres):
             raise ValueError("hay apoyos con el nombre repetido")
+        if any(a and a.n for a in (self.base_inferior, self.base_superior)):
+            raise ValueError("en losas la malla se da por diámetro y separación, sin número de barras")
         for a in self.apoyos:
             if (a.x - a.bx / 2 < -1e-9 or a.x + a.bx / 2 > self.Lx + 1e-9
                     or a.y - a.by / 2 < -1e-9 or a.y + a.by / 2 > self.Ly + 1e-9):

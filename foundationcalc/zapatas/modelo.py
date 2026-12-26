@@ -52,18 +52,24 @@ class Coeficientes(_Base):
     gamma_M_global: float = Field(1.80, ge=1, description="tan φ', c' y cu en estabilidad global, AN/UNE-EN 1997-1 Tabla A.4b "
                                                           "(1,80 edificación; 1,50 otras)")
     gamma_Q_global: float = Field(1.30, ge=1, description="AN/UNE-EN 1997-1 Tabla A.3b")
+    criterio_equilibrio: Literal["envolvente", "ec7", "cte"] = Field(
+        "envolvente", description="Vuelco y deslizamiento: EN 1997-1 con el Anejo español (ec7), CTE DB SE-C Tabla 2.1 (cte) o los dos "
+                                  "(envolvente). En zapatas y losas; el CTE es obligatorio en edificación en España")
+    cte_E_dst: float = Field(1.80, ge=1, description="Vuelco, efecto desestabilizador, CTE DB SE-C Tabla 2.1")
+    cte_E_stb: float = Field(0.90, gt=0, le=1, description="Vuelco, efecto estabilizador, CTE DB SE-C Tabla 2.1")
+    cte_R_desliz: float = Field(1.50, ge=1, description="γR en deslizamiento, CTE DB SE-C Tabla 2.1")
     gamma_c: float = Field(1.50, ge=1)
     gamma_s: float = Field(1.15, ge=1)
     alpha_cc: float = Field(1.00, gt=0, le=1)
 
     @classmethod
     def espana(cls, uso: Literal["edificacion", "otras"] = "edificacion") -> "Coeficientes":
-        return cls() if uso == "edificacion" else cls(gamma_Rv=1.85, gamma_M_global=1.50)
+        return cls() if uso == "edificacion" else cls(gamma_Rv=1.85, gamma_M_global=1.50, criterio_equilibrio="ec7")
 
     @classmethod
     def recomendados_ec7(cls) -> "Coeficientes":
-        """Valores recomendados de EN 1997-1 Anexo A para DA-2 (γR;v = 1,40)."""
-        return cls(gamma_Rv=1.40)
+        """Valores recomendados de EN 1997-1 Anexo A para DA-2 (γR;v = 1,40), sin el CTE."""
+        return cls(gamma_Rv=1.40, criterio_equilibrio="ec7")
 
 
 class Esfuerzos(_Base):
@@ -186,6 +192,7 @@ class Sismo(_Base):
 class Armado(_Base):
     diametro: float = Field(..., gt=0)
     separacion: float = Field(..., gt=0)
+    n: Optional[int] = Field(None, ge=2, description="Número real de barras; vacío = el que cabe en el ancho con esa separación")
 
 
 class Zapata(_Base):
@@ -224,6 +231,10 @@ class Zapata(_Base):
     sismo: Optional[Sismo] = Field(None, description="Vacío = no se comprueba la situación sísmica")
     armado_x: Optional[Armado] = Field(None, description="Barras paralelas a X; vacío = lo elige el programa")
     armado_y: Optional[Armado] = None
+    armado_sup_x: Optional[Armado] = Field(
+        None, description="Barras de la cara superior paralelas a X. Vacío: si hacen falta, el programa las propone; pero si se ha dado el armado "
+                          "inferior, la zapata ya está armada y la comprobación queda sin hacer")
+    armado_sup_y: Optional[Armado] = None
     coeficientes: Coeficientes = Field(default_factory=Coeficientes)
 
     @model_validator(mode="after")
@@ -238,6 +249,10 @@ class Zapata(_Base):
             raise ValueError("falta la acción permanente (tipo G)")
         if self.sismo and self.sismo.acciones and self.combinaciones:
             raise ValueError("con combinaciones ya mayoradas, el sismo tiene que venir también en combinaciones completas")
+        for k, ancho in (("armado_x", self.Ly), ("armado_sup_x", self.Ly), ("armado_y", self.Lx), ("armado_sup_y", self.Lx)):
+            a = getattr(self, k)
+            if a and a.n and (a.n - 1) * a.separacion + a.diametro > ancho * 1e3 - 2 * self.recubrimiento + 1:
+                raise ValueError(f"{k}: {a.n} barras cada {a.separacion:g} mm no caben en {ancho:g} m")
         nombres = [a.nombre for a in self.acciones]
         if len(set(nombres)) != len(nombres):
             raise ValueError("hay acciones con el nombre repetido")

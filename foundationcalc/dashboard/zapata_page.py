@@ -150,14 +150,19 @@ def _datos(base: Zapata, v: int) -> dict:
         g = base.coeficientes.model_dump()
         etiquetas = {"gamma_G": "γG", "gamma_G_fav": "γG favorable, terreno", "gamma_G_fav_hormigon": "γG favorable, hormigón", "gamma_Q": "γQ", "gamma_Rv": "γR;v hundimiento",
                      "gamma_Rh": "γR;h deslizamiento", "equ_G_dst": "EQU γG,dst", "equ_G_stb": "EQU γG,stb",
-                     "equ_Q_dst": "EQU γQ,dst", "gamma_c": "γc", "gamma_s": "γs", "alpha_cc": "αcc"}
+                     "equ_Q_dst": "EQU γQ,dst", "cte_E_dst": "CTE vuelco, γE dst", "cte_E_stb": "CTE vuelco, γE stb",
+                     "cte_R_desliz": "CTE γR deslizamiento", "gamma_c": "γc", "gamma_s": "γs", "alpha_cc": "αcc"}
         c = st.columns(4)
-        d["coeficientes"] = {k: num(c[i % 4], t, g[k]) for i, (k, t) in enumerate(etiquetas.items())}
+        d["coeficientes"] = g | {k: num(c[i % 4], t, g[k]) for i, (k, t) in enumerate(etiquetas.items())}
+        d["coeficientes"]["criterio_equilibrio"] = st.selectbox(
+            "Norma en vuelco y deslizamiento", ["envolvente", "ec7", "cte"], ["envolvente", "ec7", "cte"].index(g["criterio_equilibrio"]), key=f"crit{v}",
+            format_func={"envolvente": "Eurocódigo 7 y CTE: tienen que cumplir los dos", "ec7": "Solo Eurocódigo 7 (Anejo español)", "cte": "Solo CTE DB SE-C"}.get,
+            help="En edificación en España el CTE es obligatorio. En vuelco es más exigente: 1,8 lo que vuelca y 0,9 lo que estabiliza")
         st.caption("Por defecto, Anejo Nacional español para edificación. En otras obras, γR;v = 1,85.")
         if g != Coeficientes().model_dump():
             st.caption("Este proyecto usa coeficientes distintos de los que vienen por defecto.")
     d["gamma_hormigon"] = base.gamma_hormigon
-    for k in ("armado_x", "armado_y"):
+    for k in ("armado_x", "armado_y", "armado_sup_x", "armado_sup_y"):
         a = getattr(base, k)
         d[k] = a.model_dump() if a else None
     return d

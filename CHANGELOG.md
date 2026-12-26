@@ -37,6 +37,15 @@
 
 ### Corregido
 
+- `zapatas` y `losas`: el vuelco y el deslizamiento se comprueban también con el CTE DB SE-C, Tabla 2.1. Antes, una zapata podía dar CUMPLE a vuelco
+  sin cumplir el CTE, y no se avisaba. Se elige en `coeficientes.criterio_equilibrio`. **Cambia resultados**.
+- `zapatas`: el reparto de presiones se detenía por redondeo en combinaciones corrientes y dejaba sin comprobar la flexión, el cortante y el
+  punzonamiento. `dimensionar` ya no acepta una zapata con el hormigón sin comprobar. **Cambia resultados**.
+- `zapatas`: número real de barras (`n`) y armadura superior existente (`armado_sup_x`, `armado_sup_y`). Con el armado inferior dado, la superior que
+  hace falta ya no se da por puesta: INCOMPLETO. **Cambia resultados**.
+- `losas` y viga centradora: en el vuelco, lo que levanta en un pilar, o el tiro de la viga, ya no se resta de lo que comprime en otro punto; y la gravedad
+  excéntrica dentro de la planta deja de contar como vuelco. **Cambia resultados**.
+- Página web de zapatas: al calcular se perdían los coeficientes de estabilidad global del proyecto abierto.
 - `muros` con sismo en arcilla (cu): la búsqueda de la estabilidad global no llegaba a los círculos anchos con el centro muy alto (F = 1,19 en vez de 0,84).
   Un CUMPLE con cu y sismo dice ahora hasta qué profundidad vale. **Cambia resultados**.
 - Sismo junto a un talud en arcilla (cu): la búsqueda llegaba a círculos de kilómetros y F ≈ 0. Ahora tiene tope de profundidad y, si solo cumple

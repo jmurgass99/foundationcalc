@@ -111,27 +111,11 @@ def como_zapata(l: Losa) -> Zapata:
                   hormigonada_in_situ=l.hormigonada_in_situ, wk_max=l.wk_max, coeficientes=l.coeficientes)
 
 
-def _flotacion(l: Losa, z: Zapata) -> list[Comprobacion]:
-    u = zc.subpresion(z)
-    if u <= 0:
-        return []
-    datos = ("flotacion", "Subpresión (UPL)", "EN 1997-1 §2.4.7.4")
-    A = l.Lx * l.Ly
-    dst, peso = l.upl_G_dst * u * A, zc.peso(z)
-    filas = []
-    if l.directas:
-        if zc._ratio(dst, l.upl_G_stb * peso) > 1:
-            return [zc._sin(*datos, "Las combinaciones importadas no separan el peso permanente, y la losa sola no basta.")]
-        filas.append((dst / (l.upl_G_stb * peso), dst, l.upl_G_stb * peso, "", "solo con el peso de la losa"))
-    else:
-        N = [resultante(l, i)["N"] for i in range(len(l.hipotesis))]
-        stb = peso + sum(max(x, 0) for x, h in zip(N, l.hipotesis) if h.tipo == "G")
-        d = dst + l.upl_G_dst * sum(max(-x, 0) for x, h in zip(N, l.hipotesis) if h.tipo == "G")
-        d += max(sum(l.coeficientes.gamma_Q * (1 if dom else a.psis[0]) * max(-N[l.hipotesis.index(a)], 0) for a, dom in sel)
-                 for sel in selecciones([h for h in l.hipotesis if h.tipo == "Q"]))
-        filas.append((zc._ratio(d, l.upl_G_stb * stb), d, l.upl_G_stb * stb, "G",
-                      "con todo el peso permanente; en obra hay que rebajar el agua hasta tenerlo"))
-    return [zc._comp(*datos, filas, "kN")]
+def _partes(l: Losa) -> dict[str, list[tuple[float, float, float]]]:
+    """Verticales de cada hipótesis, pilar a pilar, con su posición desde el centro de la losa."""
+    ap = {a.nombre: a for a in l.apoyos}
+    return {h.nombre: [(h.q * l.Lx * l.Ly, 0.0, 0.0), *((c.N, ap[c.apoyo].x - l.Lx / 2, ap[c.apoyo].y - l.Ly / 2) for c in h.cargas)]
+            for h in l.hipotesis}
 
 
 # -------------------------------------------------------------- terreno
@@ -748,7 +732,8 @@ def comprobar_losa(l: Losa) -> ResultadoLosa:
     z = como_zapata(l)
     combs = combinaciones(l)
     zcomb = zc.generar(z)
-    comp = zc._geotecnia(z, [zc._Base(z, c) for c in zcomb["ELU"]], [zc._Base(z, c) for c in zcomb["ELS-car"]], rigida=False) + _flotacion(l, z)
+    comp = zc._geotecnia(z, [zc._Base(z, c) for c in zcomb["ELU"]], [zc._Base(z, c) for c in zcomb["ELS-car"]], rigida=False,
+                         partes=_partes(l)) + zc.flotacion(z, l.upl_G_dst, l.upl_G_stb)
     avisos: list[str] = []
     r = ResultadoLosa(losa=l, comprobaciones=comp, n_combinaciones=sum(map(len, combs.values())))
     an = _Analisis(l, z, combs)
@@ -792,7 +777,8 @@ def comprobar_losa(l: Losa) -> ResultadoLosa:
 def dimensionar_canto(l: Losa, h_max: float = 2.0, paso: float = 0.05) -> ResultadoLosa:
     """Menor canto, desde el dado, que cumple. Lanza ``ValueError`` si no lo hay hasta ``h_max`` o si el canto no lo arregla."""
     h, r = l.h, None
-    ajenas = {"vuelco", "excentricidad", "hundimiento", "q_adm", "q_Rk", "deslizamiento", "asiento", "global", "hundimiento_profundo"}
+    ajenas = {"vuelco", "excentricidad", "hundimiento", "q_adm", "q_Rk", "deslizamiento", "asiento", "global", "hundimiento_profundo",
+              "vuelco_cte", "deslizamiento_cte"}
     while h <= h_max + 1e-9:
         r = comprobar_losa(l.model_copy(update=dict(h=round(h, 3))))
         falla = [c for c in r.comprobaciones if c.estado is Estado.NO_CUMPLE]
