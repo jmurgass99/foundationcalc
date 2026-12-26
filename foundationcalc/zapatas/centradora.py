@@ -566,7 +566,7 @@ def dimensionar(c: Centradora, lado_max: float = 6.0, h_max: float = 1.5, paso: 
     largo, ancho, exc = ("Lx", "Ly", "exc_x") if x else ("Ly", "Lx", "exc_y")
     borde = c.lado(c.medianera) / 2 - c.e
     del_terreno = ("excentricidad", "hundimiento", "hundimiento_profundo", "q_Rk", "q_adm", "deslizamiento", "asiento", "vuelco", "levantamiento", "vuelco_cte",
-                   "deslizamiento_cte", "flotacion")
+                   "deslizamiento_cte", "flotacion", "hundimiento_cte", "hundimiento_profundo_cte", "q_Rk_cte")
 
     def fallos(comps):
         return [q for q in comps if q.estado is Estado.NO_CUMPLE and q.clave != "global"]
