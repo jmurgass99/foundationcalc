@@ -199,6 +199,16 @@ def test_muro_sin_datos_de_resistencia():
     assert comprobar_muro(muro(estratos=[Estrato(espesor=30, gamma=18, E=40)], q_Rk=900))["q_Rk_cte"].Rd == pytest.approx(300)
 
 
+def test_relleno_con_cohesion_nunca_cumple_el_cte():
+    claves = ("vuelco_cte", "deslizamiento_cte", "hundimiento_cte", "q_Rk_cte")
+    limo = Estrato(nombre="Limo", espesor=10, gamma=18, phi=30, c=8)
+    r = comprobar_muro(muro(relleno=limo, talon=2.6, q_Rk=900))
+    assert all(r[k].estado is Estado.NO_COMPROBADO for k in claves) and r.estado == "INCOMPLETO"
+    assert comprobar_muro(muro(relleno=limo, sobrecarga=80.0))["deslizamiento_cte"].estado is Estado.NO_CUMPLE
+    solo_ec7 = comprobar_muro(muro(relleno=limo, coeficientes=CoeficientesMuro.espana("otras")))
+    assert not any(c.clave.endswith("_cte") for c in solo_ec7.comprobaciones)
+
+
 def test_muro_con_talud_delante_resiste_menos():
     def Rd(**k):
         return comprobar_muro(muro(**k))["hundimiento_cte"].Rd

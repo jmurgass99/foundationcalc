@@ -125,7 +125,12 @@ def _hundimiento(m: Muro) -> list[Comprobacion]:
 
 
 def comprobaciones(m: Muro) -> list[Comprobacion]:
-    return [_vuelco(m), *_hundimiento(m), _deslizamiento(m)]
+    """Con cohesión en el relleno no se da por bueno nada: 6.2.5 (8.6) pide K ≥ 1 en arcillas y limos, y aquí el empuje es el activo."""
+    out = [_vuelco(m), *_hundimiento(m), _deslizamiento(m)]
+    if m.relleno.c > 0:
+        out = [_sin(c.clave, c.nombre, c.norma, "Relleno con cohesión: con arcillas o limos en el trasdós, el CTE DB SE-C 6.2.5 pide un coeficiente de empuje "
+                    "no inferior a 1, que no se calcula. Con el empuje activo cumpliría.") if c.estado is Estado.CUMPLE else c for c in out]
+    return out
 
 
 __all__ = ["comprobaciones", "momentos", "presion"]
