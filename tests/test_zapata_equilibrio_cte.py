@@ -8,12 +8,15 @@ import pytest
 from pydantic import ValidationError
 
 from foundationcalc.losas import Losa
+from foundationcalc.losas.calculo import _partes, como_zapata
 from foundationcalc.losas.ejemplo import EJEMPLO
+from foundationcalc.losas.modelo import Apoyo, CargaApoyo, Hipotesis
 from foundationcalc.muros import CoeficientesMuro, Muro
 from foundationcalc.zapatas import (
     Accion, Armado, Coeficientes, CombinacionDirecta, Estado, Estrato, Zapata, comprobar, dimensionar, memoria_pdf,
 )
-from foundationcalc.zapatas import calculo
+from foundationcalc.zapatas import Centradora, calculo
+from foundationcalc.zapatas import centradora
 from foundationcalc.zapatas.presiones import resolver
 
 SUELO = Estrato(espesor=20, gamma=18, gamma_sat=20, phi=30, phi_cv=30, E=40)
@@ -58,7 +61,10 @@ def test_deslizamiento_cte_a_mano():
     r = comprobar(zapata())
     V = 300 + PESO - 100
     assert r["deslizamiento_cte"].Ed == pytest.approx(40)
-    assert r["deslizamiento_cte"].Rd == pytest.approx(V * math.tan(math.radians(30)) / 1.5)
+    assert r["deslizamiento_cte"].Rd == pytest.approx(V * math.tan(math.radians(0.75 * 30)) / 1.5)        # 3/4·φ', menor que φ'cv
+    assert r["deslizamiento"].Rd == pytest.approx((300 + PESO - 1.5 * 100) * math.tan(math.radians(30)) / 1.1)       # EN 1997-1, con φ'cv
+    firme = SUELO.model_copy(update=dict(phi=45))
+    assert comprobar(zapata(estratos=[firme]))["deslizamiento_cte"].Rd == pytest.approx(V * math.tan(math.radians(30)) / 1.5)
 
 
 @pytest.mark.parametrize("criterio,hay,falta", [("ec7", "vuelco", "vuelco_cte"), ("cte", "vuelco_cte", "vuelco")])
@@ -144,3 +150,62 @@ def test_la_armadura_superior_que_falta_no_se_da_por_puesta():
     assert r["flexion_sup_x"].estado is Estado.CUMPLE and r["cuantia_sup_x"].Rd == pytest.approx(16 * math.pi * 64 / 100)
     poca = dict(armado_sup_x=Armado(diametro=12, separacion=300), armado_sup_y=Armado(diametro=12, separacion=300))
     assert comprobar(zapata(**base, **abajo, **poca))["cuantia_sup_x"].estado is Estado.NO_CUMPLE
+    juntas = zapata(**base, **abajo, armado_sup_x=Armado(diametro=16, separacion=100, n=12), armado_sup_y=arriba["armado_sup_y"])
+    assert comprobar(juntas)["separacion_sup_x"].Ed == pytest.approx((2500 - 11 * 100) / 2)
+
+
+def test_las_barras_dadas_tienen_que_cubrir_el_ancho():
+    juntas, bien = Armado(diametro=20, separacion=60, n=12), Armado(diametro=20, separacion=210, n=12)
+    c = comprobar(zapata(armado_x=juntas, armado_y=bien))
+    assert c["separacion_x"].estado is Estado.NO_CUMPLE and c["separacion_x"].Ed == pytest.approx((2500 - 11 * 60) / 2)
+    assert c["separacion_x"].Rd == pytest.approx(150) and c["separacion_y"].estado is Estado.CUMPLE
+
+
+# --------------------------------------------- lo que levanta en un punto no se resta de lo que comprime en otro
+def losa(*hipotesis) -> Losa:
+    return Losa(Lx=10, Ly=6, h=.6, D=.6, ks=20000, estratos=[SUELO], hipotesis=list(hipotesis),
+                apoyos=[Apoyo(nombre=n, x=x, y=3, bx=.4, by=.4) for n, x in (("A", 1), ("B", 9))])
+
+
+def hipotesis(nombre, tipo, A, B, **k):
+    return Hipotesis(nombre=nombre, tipo=tipo, cargas=[CargaApoyo(apoyo="A", N=A), CargaApoyo(apoyo="B", N=B)], **k)
+
+
+def test_vuelco_de_losa_pilar_a_pilar():
+    l = losa(hipotesis("G", "G", 400, 400), hipotesis("W", "Q", -530, 530, categoria="viento"))
+    c = calculo._vuelco_cte(como_zapata(l), _partes(l))
+    assert c.Ed == pytest.approx(1.8 * 530 * 9) and c.Rd == pytest.approx(0.9 * ((900 + 800) * 5 + 530 * 1))
+    assert c.estado is Estado.NO_CUMPLE
+
+
+def test_la_gravedad_dentro_de_la_losa_no_vuelca():
+    l = losa(hipotesis("G", "G", 0, 2600))
+    for f in (calculo._vuelco, calculo._vuelco_cte):
+        c = f(como_zapata(l), _partes(l))
+        assert c.Ed == 0 and c.estado is Estado.CUMPLE
+
+
+def test_centradora_no_resta_el_tiro_de_la_viga_del_pilar_interior():
+    def g(N):
+        return [Accion(nombre="G", tipo="G", N=N)]
+    suelo = [Estrato(espesor=30, gamma=19, phi=34, phi_cv=30, E=40)]
+    c = Centradora(medianera=Zapata(Lx=1.8, Ly=2.6, h=.6, D=1.2, pilar_x=.3, pilar_y=.4, exc_x=-.75, estratos=suelo, acciones=g(600)),
+                   interior=Zapata(Lx=1.6, Ly=1.6, h=.6, D=1.2, pilar_x=.4, pilar_y=.4, estratos=suelo, acciones=g(80)), L=5, b=.5, h=.8)
+    mod = centradora._Modelo(c)
+    h = mod.rigida()
+    sube = 600 * .75 / (5 - .75)                                                        # equilibrio de momentos: 105,9 kN
+    q = calculo._vuelco_cte(mod.equivalente(h, 2), mod.partes(h, 2))
+    assert q.Ed == pytest.approx(1.8 * sube * .8)
+    assert q.Rd == pytest.approx(0.9 * (80 + calculo.peso(c.interior) + h.R2[-1]) * .8)
+    assert centradora.comprobar(c, False).interior["vuelco_cte"].estado is Estado.NO_CUMPLE
+
+
+def test_criterio_cte_comprueba_la_flotacion():
+    def con(N, **k):
+        return comprobar(zapata(D=3.0, nivel_freatico=0.0, gamma_relleno=8, coeficientes=Coeficientes(criterio_equilibrio="cte"),
+                                acciones=[Accion(nombre="G", tipo="G", N=N), *k.get("q", [])]))
+    p = PESO + 2.4 * (2.5 ** 2 - .4 ** 2) * 8
+    c = con(1)["flotacion"]
+    assert c.Ed == pytest.approx(9.81 * 3 * 2.5 ** 2) and c.Rd == pytest.approx(0.9 * (p + 1))
+    r = con(1, q=[Accion(nombre="W", tipo="Q", categoria="viento", N=-10)])
+    assert r["flotacion"].Ed == pytest.approx(9.81 * 3 * 2.5 ** 2 + 15) and r["flotacion"].estado is Estado.NO_CUMPLE

@@ -272,6 +272,11 @@ class _Modelo:
             cp.setdefault(" + ".join(f"{_num(v)}·{a.nombre}" for v, a in p if v), fila(p, 1.0))
         return list(elu.items()), list(cp.items())
 
+    def partes(self, h: Hipotesis, cual: int) -> dict[str, list[tuple[float, float, float]]]:
+        """Lo que deja cada acción en la zapata, separado en el axil del pilar y lo que añade o quita la viga."""
+        R, N = (h.R1, self.N1) if cual == 1 else (h.R2, self.N2)
+        return {k: [(float(n), 0.0, 0.0), (float(r - n), 0.0, 0.0)] for k, r, n in zip(self.nombres, R, N)}
+
     def equivalente(self, h: Hipotesis, cual: int) -> Zapata:
         """La zapata sola, con lo que le deja la viga como acciones en la base."""
         c = self.c
@@ -486,10 +491,10 @@ def _levantamiento(c: Centradora, h: Hipotesis, mod: _Modelo) -> Comprobacion:
 
 
 # -------------------------------------------------------------------- conjunto
-def _envolver(zs: list[Zapata], nombres: list[str], con_global: bool) -> Resultado:
+def _envolver(zs: list[Zapata], nombres: list[str], con_global: bool, partes: list[dict]) -> Resultado:
     """La peor de cada comprobación entre las hipótesis, todas con el mismo armado."""
     if len(zs) > 1:
-        previos = [_comprobar(z, False) for z in zs]
+        previos = [_comprobar(z, False, p) for z, p in zip(zs, partes)]
         cambio = {}
         for k in "xy":
             if getattr(zs[0], f"armado_{k}") is None:
@@ -502,7 +507,7 @@ def _envolver(zs: list[Zapata], nombres: list[str], con_global: bool) -> Resulta
                         a = max(arriba, key=lambda a: a.As)
                         cambio[f"armado_sup_{k}"] = Armado(diametro=a.diametro, separacion=a.separacion)
         zs = [z.model_copy(update=cambio) for z in zs]
-    rs = [_comprobar(z, con_global) for z in zs]
+    rs = [_comprobar(z, con_global, p) for z, p in zip(zs, partes)]
     orden = {Estado.NO_CUMPLE: 2, Estado.NO_COMPROBADO: 1, Estado.CUMPLE: 0}
     peor: dict[str, tuple] = {}
     for r, nombre in zip(rs, nombres):
@@ -535,8 +540,8 @@ def comprobar(c: Centradora, con_global: bool = True) -> ResultadoCentradora:
         x = max(((abs(float(f @ h.M1)) / max(float(f @ h.R1), 1e-9)), h.nombre) for f in car for h in hs[1:])
         lim = c.lado(c.medianera) / 6
         comp.append(_comp(*datos, [(x[0] / lim, x[0], lim, x[1], "excentricidad que queda en la zapata, en ELS casi permanente; Rd = L/6, sin despegue")], "m"))
-    r1 = _envolver([mod.equivalente(h, 1) for h in hs], [h.nombre for h in hs], con_global)
-    r2 = _envolver([mod.equivalente(h, 2) for h in hs], [h.nombre for h in hs], con_global)
+    r1 = _envolver([mod.equivalente(h, 1) for h in hs], [h.nombre for h in hs], con_global, [mod.partes(h, 1) for h in hs])
+    r2 = _envolver([mod.equivalente(h, 2) for h in hs], [h.nombre for h in hs], con_global, [mod.partes(h, 2) for h in hs])
     avisos.append("La viga llega desde el borde de medianería hasta la cara exterior del pilar interior, y sus barras acaban en patilla.")
     if c.h >= 1.0:
         avisos.append("Viga de 1 m de canto o más: falta la armadura de piel (EN 1992-1-1 §7.3.3(3)).")
@@ -559,7 +564,7 @@ def dimensionar(c: Centradora, lado_max: float = 6.0, h_max: float = 1.5, paso: 
     largo, ancho, exc = ("Lx", "Ly", "exc_x") if x else ("Ly", "Lx", "exc_y")
     borde = c.lado(c.medianera) / 2 - c.e
     del_terreno = ("excentricidad", "hundimiento", "hundimiento_profundo", "q_Rk", "q_adm", "deslizamiento", "asiento", "vuelco", "levantamiento", "vuelco_cte",
-                   "deslizamiento_cte")
+                   "deslizamiento_cte", "flotacion")
 
     def fallos(comps):
         return [q for q in comps if q.estado is Estado.NO_CUMPLE and q.clave != "global"]

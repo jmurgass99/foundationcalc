@@ -269,22 +269,34 @@ def _ratio(E: float, R: float) -> float:
     return E / R if R > 0 else (0.0 if E <= 0 else math.inf)
 
 
-def _vuelco(z: Zapata) -> Comprobacion:
+def _efecto(z: Zapata, a, eje: str, s: int, partes: Optional[dict]) -> tuple[float, float]:
+    """(momento de vuelco, momento estabilizador) característicos de una acción respecto al borde ``s`` del ``eje``.
+
+    ``partes``: por acción, las verticales (N, x, y) que la forman, medidas desde el centro. Sin ellas, el axil va en el eje del pilar. Lo que
+    levanta en un punto no se resta de lo que comprime en otro.
+    """
+    j, L, m, v = (1, z.Lx, "My", "Vx") if eje == "X" else (2, z.Ly, "Mx", "Vy")
+    propia = (a.N, z.exc_x, z.exc_y)
+    ps = (partes or {}).get(a.nombre, [propia])
+    mom = s * (getattr(a, m) + getattr(a, v) * z.h + a.N * propia[j] - sum(p[0] * p[j] for p in ps))
+    axs = [p[0] * (L / 2 - s * p[j]) for p in ps]
+    return max(mom, 0) + sum(max(-x, 0) for x in axs), max(-mom, 0) + sum(max(x, 0) for x in axs)
+
+
+def _vuelco(z: Zapata, partes: Optional[dict] = None) -> Comprobacion:
     """EQU respecto a cada borde: M_dst ≤ M_stb. Las variables solo entran si desestabilizan."""
     g = z.coeficientes
     A = z.Lx * z.Ly
     datos = ("vuelco", "Vuelco (EQU)", "EN 1997-1 §2.4.7.2")
     filas = []
-    for eje, L, m, v, exc in (("X", z.Lx, "My", "Vx", z.exc_x), ("Y", z.Ly, "Mx", "Vy", z.exc_y)):
+    for eje, L in (("X", z.Lx), ("Y", z.Ly)):
         dst0 = g.equ_G_dst * subpresion(z) * A * L / 2
         stb0 = g.equ_G_stb * peso(z) * L / 2
         for s in (1, -1):
             borde = f"borde {'+' if s > 0 else '-'}{eje}"
 
             def efecto(a):
-                """(momento de vuelco, momento estabilizador) característicos de una acción."""
-                mom, ax = s * (getattr(a, m) + getattr(a, v) * z.h), a.N * (L / 2 - s * exc)
-                return max(mom, 0) + max(-ax, 0), max(-mom, 0) + max(ax, 0)
+                return _efecto(z, a, eje, s, partes)
 
             if z.combinaciones:
                 for c in z.combinaciones:
@@ -311,7 +323,7 @@ def _vuelco(z: Zapata) -> Comprobacion:
     return _comp(*datos, filas, "kN·m")
 
 
-def _vuelco_cte(z: Zapata) -> Comprobacion:
+def _vuelco_cte(z: Zapata, partes: Optional[dict] = None) -> Comprobacion:
     """CTE DB SE-C Tabla 2.1: 1,8·E_dst ≤ 0,9·E_stb con acciones características, borde a borde.
 
     γE va sobre el efecto: de cada acción se separan el momento que vuelca y el que estabiliza. Una succión que levanta la
@@ -325,13 +337,12 @@ def _vuelco_cte(z: Zapata) -> Comprobacion:
     directas = [c for c in z.combinaciones if c.tipo == "ELS-car"]
     if z.combinaciones and not directas:
         return _sin(*datos, "Las combinaciones importadas no incluyen ninguna de tipo ELS-car.")
-    for eje, L, m, v, exc in (("X", z.Lx, "My", "Vx", z.exc_x), ("Y", z.Ly, "Mx", "Vy", z.exc_y)):
+    for eje, L in (("X", z.Lx), ("Y", z.Ly)):
         propio = (peso(z) - subpresion(z) * A) * L / 2
         dst0, stb0 = max(-propio, 0.0), max(propio, 0.0)
         for s in (1, -1):
             def efecto(a):
-                mom, ax = s * (getattr(a, m) + getattr(a, v) * z.h), a.N * (L / 2 - s * exc)
-                return max(mom, 0) + max(-ax, 0), max(-mom, 0) + max(ax, 0)
+                return _efecto(z, a, eje, s, partes)
 
             def fila(suma, nombre):
                 d, e = (f * (x0 + sum(t[i] for t in suma)) for i, f, x0 in ((0, g.cte_E_dst, dst0), (1, g.cte_E_stb, stb0)))
@@ -354,12 +365,33 @@ def _vuelco_cte(z: Zapata) -> Comprobacion:
     return r
 
 
+def flotacion(z: Zapata, g_dst: float = 1.0, g_stb: float = 0.9) -> list[Comprobacion]:
+    """UPL: agua y tracciones frente al peso. Coeficientes de AN/UNE-EN 1997-1 Tabla A.15."""
+    u = subpresion(z)
+    if u <= 0:
+        return []
+    datos = ("flotacion", "Subpresión (UPL)", "EN 1997-1 §2.4.7.4")
+    dst, stb = g_dst * u * z.Lx * z.Ly, peso(z)
+    if z.combinaciones:
+        dst += max(0.0, *(-c.N for c in z.combinaciones if c.tipo == "ELU"))
+        if _ratio(dst, g_stb * stb) > 1:
+            return [_sin(*datos, "Las combinaciones importadas no separan el peso permanente, y el de la cimentación solo no basta.")]
+        return [_comp(*datos, [(_ratio(dst, g_stb * stb), dst, g_stb * stb, "", "solo con el peso de la cimentación")], "kN")]
+    G = [a.N for a in z.acciones if a.tipo == "G"]
+    stb += sum(max(x, 0) for x in G)
+    dst += g_dst * sum(max(-x, 0) for x in G)
+    dst += max(sum(z.coeficientes.gamma_Q * (1 if dom else a.psis[0]) * max(-a.N, 0) for a, dom in sel)
+               for sel in selecciones([a for a in z.acciones if a.tipo == "Q"]))
+    return [_comp(*datos, [(_ratio(dst, g_stb * stb), dst, g_stb * stb, "G",
+                            "con todo el peso permanente; en obra hay que rebajar el agua hasta tenerlo")], "kN")]
+
+
 def _deslizamiento_cte(z: Zapata, car: list[_Base]) -> Comprobacion:
-    """CTE DB SE-C Tabla 2.1: H ≤ R/1,5 con acciones características."""
+    """CTE DB SE-C Tabla 2.1: H ≤ R/1,5 con acciones características. Si se conocen φ'cv y φ', δ es el menor de φ'cv y 3/4·φ' (4.2.3.1(4))."""
     datos = ("deslizamiento_cte", "Deslizamiento (CTE)", "CTE DB SE-C Tabla 2.1")
     if not car:
         return _sin(*datos, "No hay combinaciones ELS-car.")
-    return _deslizamiento(z, car, z.coeficientes.cte_R_desliz, datos)
+    return _deslizamiento(z, car, z.coeficientes.cte_R_desliz, datos, True)
 
 
 def _global(z: Zapata, rigida: bool) -> Comprobacion:
@@ -390,23 +422,26 @@ def _global_sismo(z: Zapata) -> Comprobacion:
                            f"{_n(c.yc)}), R = {_n(c.R)} m; γM = {_n(s.gamma_phi)} y {_n(s.gamma_cu)}; sin amplificación topográfica: si la hay, inclúyela en S{aviso}")], "")
 
 
-def _deslizamiento(z: Zapata, bases: list[_Base], gamma_R: float, datos: tuple[str, str, str]) -> Comprobacion:
+def _deslizamiento(z: Zapata, bases: list[_Base], gamma_R: float, datos: tuple[str, str, str], cte: bool = False) -> Comprobacion:
     e = estrato_en(z, z.D)
     if max(b.H for b in bases) < 1e-9:
         return Comprobacion(clave=datos[0], nombre=datos[1], norma=datos[2], estado=Estado.CUMPLE,
                             Ed=0.0, unidad="kN", aprovechamiento=0.0, detalle="Sin esfuerzo horizontal.")
     if e.phi is None and e.cu is None:
         return _sin(*datos, f"Falta φ' o cu en «{e.nombre}».")
+    phi, origen = (phi_base(e), origen_phi_base(e)) if e.phi or e.phi_cv else (None, "")
+    if cte and e.phi and e.phi_cv and 0.75 * e.phi < e.phi_cv:
+        phi, origen = 0.75 * e.phi, "; 3/4·φ' (CTE 4.2.3.1), menor que φ'cv"
     filas = []
     for b in bases:
         if not b.dentro:
             filas.append((math.inf if b.H > 0 else 0.0, b.H, 0.0, b.c.nombre, "sin contacto suficiente"))
             continue
         if e.phi is not None:
-            delta = math.radians(phi_base(e) * (1.0 if z.hormigonada_in_situ else 2 / 3))
+            delta = math.radians(phi * (1.0 if z.hormigonada_in_situ else 2 / 3))
             Rd = b.V * math.tan(delta) / gamma_R
             filas.append((_ratio(b.H, Rd), b.H, Rd, b.c.nombre,
-                          f"drenado, δ = {_n(math.degrees(delta), 1)}°; sin c' ni empuje pasivo{origen_phi_base(e)}"))
+                          f"drenado, δ = {_n(math.degrees(delta), 1)}°; sin c' ni empuje pasivo{origen}"))
         if e.cu is not None:
             lx, ly = pr.area_eficaz(b.ex, b.ey, z.Lx, z.Ly)
             Rd = min(lx * ly * e.cu / gamma_R, 0.4 * b.V)
@@ -414,10 +449,13 @@ def _deslizamiento(z: Zapata, bases: list[_Base], gamma_R: float, datos: tuple[s
     return _comp(*datos, filas, "kN")
 
 
-def _geotecnia(z: Zapata, elu: list[_Base], car: list[_Base], con_global: bool = True, rigida: bool = True) -> list[Comprobacion]:
+def _geotecnia(z: Zapata, elu: list[_Base], car: list[_Base], con_global: bool = True, rigida: bool = True,
+               partes: Optional[dict] = None) -> list[Comprobacion]:
     g = z.coeficientes
     ec7, cte = g.criterio_equilibrio != "cte", g.criterio_equilibrio != "ec7"
-    out = ([_vuelco(z)] if ec7 else []) + ([_vuelco_cte(z)] if cte else [])
+    out = ([_vuelco(z, partes)] if ec7 else []) + ([_vuelco_cte(z, partes)] if cte else [])
+    if rigida and not ec7:                          # con EN 1997-1 ya la cubre el EQU; las losas la hacen aparte
+        out += flotacion(z)
 
     filas = []
     for b in elu:
@@ -511,8 +549,9 @@ def _asiento(z: Zapata, car: list[_Base]) -> Comprobacion:
                            f"elástico, bajo el centro, hasta {_n(t, 1)} m bajo la base; no incluye consolidación")], "mm")
 
 
-def separacion_barras(clave: str, nombre: str, barras: list[tuple[float, float]], h: float, phi_min: float = 0.0) -> Comprobacion:
-    """Separación entre ejes, hueco libre y diámetro mínimo de barras (Ø, s) dadas."""
+def separacion_barras(clave: str, nombre: str, barras: list[tuple[float, float]], h: float, phi_min: float = 0.0,
+                      borde: Optional[float] = None) -> Comprobacion:
+    """Separación entre ejes, hueco libre y diámetro mínimo de barras (Ø, s) dadas. ``borde``: del eje de la última barra al lateral (mm)."""
     smax = min(3000 * h, 300.0)
     filas = []
     for phi, s in barras:
@@ -520,6 +559,9 @@ def separacion_barras(clave: str, nombre: str, barras: list[tuple[float, float]]
         filas += [(s / smax, s, smax, "", "separación máxima, 3h y 300 mm (AN 9.3.1.1(3))"),
                   (minimo / libre if libre > 0 else math.inf, minimo, libre, "", "Ed = hueco mínimo, con árido de 20 mm (§8.2(2)); Rd = hueco libre"),
                   (phi_min / phi, phi_min, phi, "", "Ed = diámetro mínimo en zapatas (AN 9.8.2.1); Rd = el dado")]
+    if borde is not None:
+        filas.append((borde / (smax / 2), borde, smax / 2, "", "del eje de la última barra al lateral, con las n barras centradas; Rd = media separación "
+                                                               "máxima (criterio propio)"))
     return _comp(clave, nombre, "AN/UNE-EN 1992-1-1 §9.3.1.1, §8.2 y §9.8.2.1", filas, "mm")
 
 
@@ -599,6 +641,10 @@ class _Eje:
     def barras(self, a: Armado) -> tuple[int, float]:
         n = a.n or math.ceil((self.ancho * 1e3 - 2 * self.z.recubrimiento - a.diametro) / a.separacion - 1e-9) + 1
         return n, n * math.pi * a.diametro ** 2 / 4
+
+    def al_borde(self, a: Armado) -> Optional[float]:
+        """Con el número de barras dado, distancia del eje de la última al lateral de la zapata (mm)."""
+        return (self.ancho * 1e3 - (a.n - 1) * a.separacion) / 2 if a.n else None
 
     def fisuracion(self, a: Armado) -> tuple[float, float, float]:
         """(tensión del acero, tensión máxima admisible en MPa, abertura en mm)."""
@@ -731,7 +777,7 @@ def _hormigon(z: Zapata, elu: list[_Base], cp: list[_Base]) -> tuple[list[Compro
         comp.append(_comp(f"cuantia_{k}", f"Cuantía mínima según {E}", "EN 1992-1-1 §9.2.1.1",
                           [(minimo / As, minimo / 100, As / 100, "", f"Ed = mínima, Rd = dispuesta; {txt}")], "cm²"))
         if z.armado_x if k == "x" else z.armado_y:
-            comp.append(separacion_barras(f"separacion_{k}", f"Separación de barras según {E}", [(a.diametro, a.separacion)], z.h, 12.0))
+            comp.append(separacion_barras(f"separacion_{k}", f"Separación de barras según {E}", [(a.diametro, a.separacion)], z.h, 12.0, eje.al_borde(a)))
         filas = []
         VRd = eje.v_rd(As, d)
         for b, plano, w in planos:
@@ -754,7 +800,8 @@ def _hormigon(z: Zapata, elu: list[_Base], cp: list[_Base]) -> tuple[list[Compro
                              f"Hace falta armadura superior (M = {_n(eje.M_neg, 0)} kN·m; por ejemplo {pedida.texto}) y no se ha dado la que hay."))
             sup = None
         if puesta:
-            comp.append(separacion_barras(f"separacion_sup_{k}", f"Separación de barras, cara superior según {E}", [(puesta.diametro, puesta.separacion)], z.h, 12.0))
+            comp.append(separacion_barras(f"separacion_sup_{k}", f"Separación de barras, cara superior según {E}", [(puesta.diametro, puesta.separacion)], z.h, 12.0,
+                                          eje.al_borde(puesta)))
         if puesta and pedida:
             comp.append(_comp(f"cuantia_sup_{k}", f"Cuantía mínima, cara superior según {E}", "EN 1992-1-1 §9.2.1.1",
                               [(eje.as_min(sup.d) / sup.As, eje.as_min(sup.d) / 100, sup.As / 100, "", f"Ed = mínima, Rd = dispuesta; {sup.texto}")], "cm²"))
@@ -867,11 +914,11 @@ def comprobar(z: Zapata) -> Resultado:
     return _comprobar(z)
 
 
-def _comprobar(z: Zapata, con_global: bool = True) -> Resultado:
+def _comprobar(z: Zapata, con_global: bool = True, partes: Optional[dict] = None) -> Resultado:
     combs = generar(z)
     elu, car, cp = ([_Base(z, c) for c in combs[k]] for k in ("ELU", "ELS-car", "ELS-cp"))
     sis = [_Base(z, c) for c in sismo.combinaciones(z)]
-    comp = _geotecnia(z, elu, car, con_global) + [_asiento(z, car)] + sismo.comprobaciones(z, sis) + ([_global_sismo(z)] if z.sismo and z.talud_frontal and con_global else [])
+    comp = _geotecnia(z, elu, car, con_global, partes=partes) + [_asiento(z, car)] + sismo.comprobaciones(z, sis) + ([_global_sismo(z)] if z.sismo and z.talud_frontal and con_global else [])
     c2, armados, avisos = _hormigon(z, [_Base(z, c) for c in combs["ELU-hormigon"]] + sis, cp)
     if sis:
         avisos.append(sismo.AVISO)
