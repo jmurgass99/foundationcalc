@@ -161,6 +161,12 @@ def test_las_barras_dadas_tienen_que_cubrir_el_ancho():
     assert c["separacion_x"].Rd == pytest.approx(150) and c["separacion_y"].estado is Estado.CUMPLE
 
 
+def test_dimensionar_no_admite_un_numero_fijo_de_barras():
+    a = Armado(diametro=16, separacion=200, n=15)
+    with pytest.raises(ValueError, match="número fijo de barras"):
+        dimensionar(zapata(Lx=3, Ly=3, armado_x=a, armado_y=a))
+
+
 # --------------------------------------------- lo que levanta en un punto no se resta de lo que comprime en otro
 def losa(*hipotesis) -> Losa:
     return Losa(Lx=10, Ly=6, h=.6, D=.6, ks=20000, estratos=[SUELO], hipotesis=list(hipotesis),
@@ -191,6 +197,9 @@ def test_centradora_no_resta_el_tiro_de_la_viga_del_pilar_interior():
     suelo = [Estrato(espesor=30, gamma=19, phi=34, phi_cv=30, E=40)]
     c = Centradora(medianera=Zapata(Lx=1.8, Ly=2.6, h=.6, D=1.2, pilar_x=.3, pilar_y=.4, exc_x=-.75, estratos=suelo, acciones=g(600)),
                    interior=Zapata(Lx=1.6, Ly=1.6, h=.6, D=1.2, pilar_x=.4, pilar_y=.4, estratos=suelo, acciones=g(80)), L=5, b=.5, h=.8)
+    con_n = c.model_copy(update=dict(interior=c.interior.model_copy(update=dict(armado_x=Armado(diametro=16, separacion=200, n=8)))))
+    with pytest.raises(ValueError, match="número fijo de barras"):
+        centradora.dimensionar(con_n)
     mod = centradora._Modelo(c)
     h = mod.rigida()
     sube = 600 * .75 / (5 - .75)                                                        # equilibrio de momentos: 105,9 kN

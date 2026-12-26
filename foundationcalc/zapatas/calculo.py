@@ -940,6 +940,12 @@ def _comprobar(z: Zapata, con_global: bool = True, partes: Optional[dict] = None
                      n_combinaciones=sum(len(v) for k, v in combs.items() if k != "ELU-hormigon") + len(sis))
 
 
+def sin_numero_de_barras(z: Zapata) -> None:
+    if any(a and a.n for a in (z.armado_x, z.armado_y, z.armado_sup_x, z.armado_sup_y)):
+        raise ValueError(f"«{z.nombre}» tiene un número fijo de barras (n), que solo vale para comprobar una zapata existente: al dimensionar "
+                         "cambia el ancho. Quita n, o el armado entero, y vuelve a dimensionar")
+
+
 def dimensionar(z: Zapata, relacion: Optional[float] = None, paso: float = 0.10, L_max: float = 8.0,
                 h_min: float = 0.40, h_max: float = 1.50) -> Resultado:
     """Busca la zapata de menor volumen que cumple, conservando la proporción Lx/Ly (``relacion``; por defecto, la dada).
@@ -947,6 +953,7 @@ def dimensionar(z: Zapata, relacion: Optional[float] = None, paso: float = 0.10,
     Un pilar descentrado conserva su distancia al borde más próximo. Las comprobaciones sin datos no bloquean la búsqueda, pero el resultado queda
     marcado INCOMPLETO. Lanza ``ValueError`` si nada cumple dentro de los límites.
     """
+    sin_numero_de_barras(z)
     rel = relacion or z.Lx / z.Ly
     red = lambda v: round(math.ceil(v / paso - 1e-9) * paso, 3)      # noqa: E731
     mejor: Optional[Zapata] = None

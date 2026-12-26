@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from ..design.reinforcement import anchorage_length_ec2
 from . import fisura
-from .calculo import _comp, _comprobar, _n, _ratio, _sin, alfa_patilla, estrato_en, peso, subpresion, texto_fisura
+from .calculo import _comp, _comprobar, _n, _ratio, _sin, alfa_patilla, estrato_en, peso, sin_numero_de_barras, subpresion, texto_fisura
 from .combinaciones import _num, aviso_origen, origenes, reparto_permanentes, selecciones, solo_peso
 from .modelo import Accion, Armado, Comprobacion, Estado, Resultado, Zapata, _Base
 
@@ -559,6 +559,8 @@ def dimensionar(c: Centradora, lado_max: float = 6.0, h_max: float = 1.5, paso: 
 
     El pilar de medianería conserva su distancia al borde. Lanza ``ValueError`` si no encuentra solución.
     """
+    for z in (c.medianera, c.interior):
+        sin_numero_de_barras(z)
     c = c.model_copy(update=dict(superior=None, inferior=None, cercos=None))
     x = c.eje == "x"
     largo, ancho, exc = ("Lx", "Ly", "exc_x") if x else ("Ly", "Lx", "exc_y")
