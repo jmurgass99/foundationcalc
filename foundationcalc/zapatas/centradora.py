@@ -497,6 +497,10 @@ def _envolver(zs: list[Zapata], nombres: list[str], con_global: bool) -> Resulta
                 if barras:
                     a = max(barras, key=lambda a: a.As)
                     cambio[f"armado_{k}"] = Armado(diametro=a.diametro, separacion=a.separacion)
+                    arriba = [a for r in previos for a in r.armados if a.direccion == k.upper() and a.cara == "superior"]
+                    if arriba and getattr(zs[0], f"armado_sup_{k}") is None:
+                        a = max(arriba, key=lambda a: a.As)
+                        cambio[f"armado_sup_{k}"] = Armado(diametro=a.diametro, separacion=a.separacion)
         zs = [z.model_copy(update=cambio) for z in zs]
     rs = [_comprobar(z, con_global) for z in zs]
     orden = {Estado.NO_CUMPLE: 2, Estado.NO_COMPROBADO: 1, Estado.CUMPLE: 0}
@@ -554,7 +558,8 @@ def dimensionar(c: Centradora, lado_max: float = 6.0, h_max: float = 1.5, paso: 
     x = c.eje == "x"
     largo, ancho, exc = ("Lx", "Ly", "exc_x") if x else ("Ly", "Lx", "exc_y")
     borde = c.lado(c.medianera) / 2 - c.e
-    del_terreno = ("excentricidad", "hundimiento", "hundimiento_profundo", "q_Rk", "q_adm", "deslizamiento", "asiento", "vuelco", "levantamiento")
+    del_terreno = ("excentricidad", "hundimiento", "hundimiento_profundo", "q_Rk", "q_adm", "deslizamiento", "asiento", "vuelco", "levantamiento", "vuelco_cte",
+                   "deslizamiento_cte")
 
     def fallos(comps):
         return [q for q in comps if q.estado is Estado.NO_CUMPLE and q.clave != "global"]

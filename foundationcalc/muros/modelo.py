@@ -108,6 +108,10 @@ class Muro(_Base):
 
     @model_validator(mode="after")
     def _coherencia(self):
+        if self.coeficientes.criterio_equilibrio == "cte":
+            raise ValueError("los muros aún no se comprueban con los coeficientes del CTE DB SE-C")
+        if any(a and a.n for a in (self.armado_alzado, self.armado_superior, self.armado_inferior)):
+            raise ValueError("en muros el armado se da por diámetro y separación, sin número de barras")
         if self.e_coronacion > self.e_base:
             raise ValueError("el alzado no puede ser más grueso en coronación que en la base")
         if self.relleno.phi is None:

@@ -11,7 +11,7 @@ from reportlab.lib.units import mm
 from reportlab.platypus import KeepTogether, PageBreak, Spacer, Table
 
 from ..zapatas.calculo import peso, subpresion
-from ..zapatas.memoria import _H1, _H2, COLOR, _montar, _p, _tabla, _tabla_comprobaciones, n, ORIGEN_TALUD, descripcion_talud
+from ..zapatas.memoria import _H1, _H2, COLOR, _montar, _p, _tabla, _tabla_comprobaciones, n, ORIGEN_TALUD, criterio_equilibrio, descripcion_talud
 from .calculo import _area, como_zapata, resultante
 from .modelo import Losa, ResultadoLosa
 
@@ -116,7 +116,7 @@ def _losa(r: ResultadoLosa) -> list:
         + ("" if l.q_Rk is None else f" Resistencia característica q_Rk = {n(l.q_Rk, 0)} kPa.")
         + (f" Elementos de {n(r.elemento[0])} × {n(r.elemento[1])} m." if r.elemento else ""),
         f"DA-2: γG = {n(g.gamma_G)}/{n(g.gamma_G_fav)} (terreno, AN/UNE-EN 1997-1) y {n(g.gamma_G_fav_hormigon)} (hormigón, {'CTE DB SE Tabla 4.1' if g.gamma_G_fav_hormigon == 0.8 else 'valor elegido'}); γQ = {n(g.gamma_Q)}; γR;v = {n(g.gamma_Rv)}; γR;h = {n(g.gamma_Rh)}; "
-        f"γc = {n(g.gamma_c)}; γs = {n(g.gamma_s)}. UPL: {n(l.upl_G_dst)}/{n(l.upl_G_stb)}.")]
+        f"γc = {n(g.gamma_c)}; γs = {n(g.gamma_s)}. UPL: {n(l.upl_G_dst)}/{n(l.upl_G_stb)}.", criterio_equilibrio(g))]
     s.append(_p("Terreno", _H2))
     s.append(_tabla(["Estrato", "Espesor (m)", "γ (kN/m³)", "γsat", "φ' (°)", "φ'cv", "c' (kPa)", "cu (kPa)", "E (MPa)"],
                     [[t.nombre, n(t.espesor), n(t.gamma, 1), n(t.gamma_sat, 1), n(t.phi, 1), n(t.phi_cv, 1), n(t.c, 1), n(t.cu, 1), n(t.E, 1)]

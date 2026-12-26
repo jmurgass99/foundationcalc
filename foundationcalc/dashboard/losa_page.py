@@ -109,6 +109,10 @@ def _datos(b: Losa, v: int) -> dict:
         c = st.columns(4)
         d["coeficientes"] = {**g, **{k: c[i % 4].number_input(x, value=float(g[k]), step=0.05, key=f"los_{k}{v}")
                                      for i, (k, x) in enumerate(etiquetas.items())}}
+        d["coeficientes"]["criterio_equilibrio"] = st.selectbox(
+            "Norma en vuelco y deslizamiento", ["envolvente", "ec7", "cte"], ["envolvente", "ec7", "cte"].index(g["criterio_equilibrio"]), key=f"los_crit{v}",
+            format_func={"envolvente": "Eurocódigo 7 y CTE: tienen que cumplir los dos", "ec7": "Solo Eurocódigo 7 (Anejo español)", "cte": "Solo CTE DB SE-C"}.get,
+            help="En edificación en España el CTE es obligatorio. En vuelco es más exigente: 1,8 lo que vuelca y 0,9 lo que estabiliza")
     return {**b.model_dump(), **d}
 
 

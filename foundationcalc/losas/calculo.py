@@ -792,7 +792,8 @@ def comprobar_losa(l: Losa) -> ResultadoLosa:
 def dimensionar_canto(l: Losa, h_max: float = 2.0, paso: float = 0.05) -> ResultadoLosa:
     """Menor canto, desde el dado, que cumple. Lanza ``ValueError`` si no lo hay hasta ``h_max`` o si el canto no lo arregla."""
     h, r = l.h, None
-    ajenas = {"vuelco", "excentricidad", "hundimiento", "q_adm", "q_Rk", "deslizamiento", "asiento", "global", "hundimiento_profundo"}
+    ajenas = {"vuelco", "excentricidad", "hundimiento", "q_adm", "q_Rk", "deslizamiento", "asiento", "global", "hundimiento_profundo",
+              "vuelco_cte", "deslizamiento_cte"}
     while h <= h_max + 1e-9:
         r = comprobar_losa(l.model_copy(update=dict(h=round(h, 3))))
         falla = [c for c in r.comprobaciones if c.estado is Estado.NO_CUMPLE]

@@ -139,6 +139,12 @@ def descripcion_talud(t) -> str:
             + f", hacia {t.lado or 'el lado más desfavorable'}. ")
 
 
+def criterio_equilibrio(g) -> str:
+    cte = f"CTE DB SE-C Tabla 2.1 (vuelco {n(g.cte_E_dst)}/{n(g.cte_E_stb)}; deslizamiento γR = {n(g.cte_R_desliz)}; acciones características)"
+    return "Vuelco y deslizamiento: " + {"envolvente": f"EN 1997-1 y {cte}; tienen que cumplir los dos.", "cte": f"solo {cte}.",
+                                         "ec7": "solo EN 1997-1 con el Anejo español. El CTE DB SE-C, más exigente en vuelco, no se comprueba."}[g.criterio_equilibrio]
+
+
 def _zapata(r: Resultado) -> list:
     z, g = r.zapata, r.zapata.coeficientes
     est = ParagraphStyle("e", parent=_H2, textColor=COLOR[r.estado], fontSize=12)
@@ -148,7 +154,7 @@ def _zapata(r: Resultado) -> list:
         f"recubrimiento {n(z.recubrimiento, 0)} mm.",
         f"Peso de zapata y relleno: {n(peso(z), 1)} kN. Subpresión en la base: {n(subpresion(z), 1)} kPa.",
         f"DA-2: γG = {n(g.gamma_G)}/{n(g.gamma_G_fav)} (terreno, AN/UNE-EN 1997-1) y {n(g.gamma_G_fav_hormigon)} (hormigón, {'CTE DB SE Tabla 4.1' if g.gamma_G_fav_hormigon == 0.8 else 'valor elegido'}); γQ = {n(g.gamma_Q)}; γR;v = {n(g.gamma_Rv)}; γR;h = {n(g.gamma_Rh)}; "
-        f"γc = {n(g.gamma_c)}; γs = {n(g.gamma_s)}. EQU: {n(g.equ_G_dst)}/{n(g.equ_G_stb)}/{n(g.equ_Q_dst)}.")]
+        f"γc = {n(g.gamma_c)}; γs = {n(g.gamma_s)}. EQU: {n(g.equ_G_dst)}/{n(g.equ_G_stb)}/{n(g.equ_Q_dst)}.", criterio_equilibrio(g))]
     s.append(_p("Terreno", _H2))
     s.append(_tabla(["Estrato", "Espesor (m)", "γ (kN/m³)", "γsat", "φ' (°)", "φ'cv", "c' (kPa)", "cu (kPa)", "E (MPa)"],
                     [[e.nombre, n(e.espesor), n(e.gamma, 1), n(e.gamma_sat, 1), n(e.phi, 1), n(e.phi_cv, 1), n(e.c, 1), n(e.cu, 1), n(e.E, 1)]
@@ -175,7 +181,7 @@ def _zapata(r: Resultado) -> list:
     s.append(KeepTogether([_p("Armado", _H2), _tabla(
         ["Barras según", "Cara", "Armado", "As (cm²)", "As necesaria (cm²)", "Canto útil (m)"],
         [[a.direccion, a.cara, a.texto, n(a.As / 100), n(a.As_nec / 100), n(a.d, 3)] for a in r.armados],
-        [24, 22, 52, 22, 32, 22])] if r.armados else [_p("Sin armado: no hay equilibrio de presiones.")]))
+        [24, 22, 52, 22, 32, 22])] if r.armados else [_p("Sin armado: el hormigón no se ha podido comprobar; el motivo está en la tabla anterior.")]))
     s += _desarrollo(z)
     if r.avisos:
         s.append(_p("Avisos", _H2))
