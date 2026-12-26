@@ -25,7 +25,7 @@ def test_muro_completo_cumple():
 
 @pytest.mark.parametrize("estrato,claves", [
     (dict(phi=36.0), {"asiento", "giro"}),
-    (dict(E=60.0), {"hundimiento", "deslizamiento", "global"}),
+    (dict(E=60.0), {"hundimiento", "deslizamiento", "global", "hundimiento_cte", "deslizamiento_cte"}),
 ])
 def test_si_falta_un_dato_no_se_da_por_bueno(estrato, claves):
     r = comprobar_muro(muro(estratos=[Estrato(nombre="Grava", espesor=20, gamma=20, **estrato)]))

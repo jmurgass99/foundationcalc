@@ -1,7 +1,7 @@
 """Comprobación completa de un muro en ménsula.
 
 Empujes, deslizamiento, hundimiento, vuelco y esfuerzos: ``CantileverWallDesigner``
-(EN 1997-1 DA-2). Estabilidad global: Bishop con DA-3. Hormigón: EN 1992-1-1
+(EN 1997-1 DA-2) y, con el CTE DB SE-C, ``muros.cte``. Estabilidad global: Bishop con DA-3. Hormigón: EN 1992-1-1
 §6.1, §6.2.2, §7.3.3, §8.4, §9.2.1.1 y §9.6.
 """
 
@@ -18,6 +18,7 @@ from ..design.reinforcement import anchorage_length_ec2
 from ..design.retaining_wall import CantileverWallDesigner, CantileverWallGeometry, RetainingWallLoading
 from ..zapatas import fisura
 from ..zapatas.calculo import DIAMETROS, GAMMA_W, PROF_INFLUENCIA, SEPARACIONES, _comp, _n, _ratio, _sin, alfa_patilla, capa_profunda, origen_phi_base, phi_base, separacion_barras, texto_fisura
+from ..zapatas.hundimiento_cte import neta_profunda
 from ..zapatas.modelo import Armado, Comprobacion, Estado, Estrato
 from .modelo import ArmadoMuro, Muro, ResultadoMuro
 from .terreno import FaltaDato, asientos, estabilidad_global
@@ -62,9 +63,10 @@ class _Disenador(CantileverWallDesigner):
 
 
 # ------------------------------------------------------------------- terreno
-def _profundos(m: Muro, casos: list) -> list[Comprobacion]:
+def _profundos(m: Muro, casos: list, cte: bool = False) -> list[Comprobacion]:
     """Estratos que empiezan bajo la zona de influencia, con la carga repartida 2:1 hasta su techo."""
-    datos = ("hundimiento_profundo", "Hundimiento de estratos profundos", "EN 1997-1 §6.5.2, zapata equivalente")
+    datos = (("hundimiento_profundo_cte", "Hundimiento de estratos profundos (CTE)", "CTE DB SE-C Tabla 2.1, zapata equivalente") if cte else
+             ("hundimiento_profundo", "Hundimiento de estratos profundos", "EN 1997-1 §6.5.2, zapata equivalente"))
     zw = 0.0 if m.agua_trasdos > 0 else m.freatico_bajo_base if m.freatico_bajo_base is not None else math.inf
     s0 = max(m.estratos[0].gamma * m.D - GAMMA_W * m.agua_delante, 0.0)
     xi, q0 = (m.talud_frontal.angulo, m.talud_frontal.q) if m.talud_frontal else (0.0, s0)
@@ -85,8 +87,12 @@ def _profundos(m: Muro, casos: list) -> list[Comprobacion]:
                     if (e.phi if dren else e.cu) is None:
                         continue
                     g = (e.gamma_sat or e.gamma) - GAMMA_W if dren and zw < t + B else e.gamma
-                    Ed, Rd = capa_profunda(ds, B, 1000.0 * B, B, a.H_d, e, dren, q, g, m.coeficientes.gamma_Rv, xi)
-                    filas.append((_ratio(Ed, Rd), Ed, Rd, m.enfoque, f"{e.nombre}, {'con' if dren else 'sin'} drenaje, a {_n(t)} m bajo la "
+                    if cte:
+                        Ed, Rd = ds, neta_profunda(ds, B, 1000.0, a.H_d * 1000.0, 0.0, q, g, m.coeficientes.cte_Rv, xi=xi,
+                                                   **(dict(c=e.c, phi=e.phi) if dren else dict(cu=e.cu)))
+                    else:
+                        Ed, Rd = capa_profunda(ds, B, 1000.0 * B, B, a.H_d, e, dren, q, g, m.coeficientes.gamma_Rv, xi)
+                    filas.append((_ratio(Ed, Rd), Ed, Rd, "característica" if cte else m.enfoque, f"{e.nombre}, {'con' if dren else 'sin'} drenaje, a {_n(t)} m bajo la "
                                   "base; reparto 2:1, tensiones netas"))
         seco = min(max(zw - t, 0.0), e.espesor)
         q += e.gamma * seco + ((e.gamma_sat - GAMMA_W) * (e.espesor - seco) if e.espesor > seco else 0.0)
@@ -98,15 +104,27 @@ def _profundos(m: Muro, casos: list) -> list[Comprobacion]:
 
 
 def _geotecnia(m: Muro) -> list[Comprobacion]:
-    out: list[Comprobacion] = []
-    base = m.estratos[0]
-    d0 = _Disenador(m, base, True)
-    out.append(_vuelco(d0))
+    """Con el criterio «envolvente», EN 1997-1 y CTE; con «cte», del EN 1997-1 solo queda la excentricidad."""
+    d0 = _Disenador(m, m.estratos[0], True)
+    criterio = m.coeficientes.criterio_equilibrio
+    out = [_vuelco(d0)] if criterio != "cte" else []
     casos = [d0._factored_actions(*c) for c in d0._cases()]
     emax = max(abs(a.e_x) for a in casos)
     out.append(_comp("excentricidad", "Excentricidad", "EN 1997-1 §6.5.4",
                      [(emax / (m.B / 3), emax, m.B / 3, "", "límite B/3 con acciones de cálculo")], "m"))
 
+    if criterio != "cte":
+        out += _resistencia(m, d0, casos)
+    if criterio != "ec7":
+        from . import cte
+        out += cte.comprobaciones(m)
+    return out
+
+
+def _resistencia(m: Muro, d0: _Disenador, casos: list) -> list[Comprobacion]:
+    """Hundimiento y deslizamiento con EN 1997-1."""
+    out: list[Comprobacion] = []
+    base = m.estratos[0]
     # Hundimiento con cada estrato de la zona de influencia
     datos = ("hundimiento", "Hundimiento", "EN 1997-1 Anexo D")
     filas, sin, techo = [], [], 0.0

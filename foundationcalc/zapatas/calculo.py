@@ -1,7 +1,8 @@
 """Comprobación y dimensionado de zapatas aisladas.
 
 Geotecnia: EN 1997-1, enfoque DA-2 (coeficientes sobre acciones y resistencias,
-AN/UNE-EN 1997-1). Hundimiento por el Anexo D, sin factores de profundidad.
+AN/UNE-EN 1997-1). Hundimiento por el Anexo D, sin factores de profundidad. Vuelco,
+deslizamiento y hundimiento, también con el CTE DB SE-C (``criterio_equilibrio``).
 Hormigón: EN 1992-1-1 §6.1, §6.2.2, §6.4, §7.3.3, §8.4 y §9.8.2.
 """
 
@@ -20,7 +21,7 @@ from ..analysis.stress import boussinesq_rect_centre
 from ..core.geometry import Column, RectangularFoundation
 from ..design.punching_shear import beta_con_momento, punching_shear_check
 from ..design.reinforcement import anchorage_length_ec2
-from . import fisura
+from . import fisura, hundimiento_cte as hc
 from . import presiones as pr
 from . import sismo, talud
 from .combinaciones import Comb, aviso_origen, generar, selecciones, solo_peso
@@ -84,13 +85,40 @@ class _Base:
         self.dentro = self.ok and abs(self.ex) < z.Lx / 2 and abs(self.ey) < z.Ly / 2
 
 
+def _apoyo(z: Zapata, b: _Base, drenado: bool) -> tuple[float, float, float]:
+    """(V, ancho equivalente en X, en Y). Sin drenaje, en tensiones totales: V sin descontar el agua."""
+    if drenado:
+        return (b.V, *pr.area_eficaz(b.ex, b.ey, z.Lx, z.Ly))
+    return (b.V_total, *pr.area_eficaz(b.My / b.V_total, b.Mx / b.V_total, z.Lx, z.Ly))
+
+
+def _gamma_cuna(z: Zapata, e: Estrato, B: float) -> float:
+    """Peso específico eficaz en la cuña, de altura B' bajo la base."""
+    zw = z.nivel_freatico
+    if zw is None or zw >= z.D + B:
+        return e.gamma
+    f = max(zw - z.D, 0.0) / B
+    sat = e.gamma_sat or e.gamma                   # sin γsat, γ da menos resistencia
+    return (sat - GAMMA_W) * (1 - f) + min(e.gamma, sat) * f
+
+
+def hundimiento_cte(z: Zapata, b: _Base, e: Estrato, drenado: bool) -> dict[str, float]:
+    """Presión de hundimiento y presión actuante (kPa) según el CTE DB SE-C, con todos los términos intermedios."""
+    V, lx, ly = _apoyo(z, b, drenado)
+    B, L = min(lx, ly), max(lx, ly)
+    if B <= 0:
+        return dict(qb=math.inf, qh=0.0, qd=0.0, B=0.0, L=L, V=V)
+    HB, HL = (b.c.Vx, b.c.Vy) if lx <= ly else (b.c.Vy, b.c.Vx)
+    t = z.talud_frontal
+    q = t.q if t else tension_efectiva(z, z.D) + (0.0 if drenado else subpresion(z))
+    g = _gamma_cuna(z, e, B)
+    r = hc.presion(B, L, V, HB, HL, q, g, xi=t.angulo if t else 0.0, **(dict(c=e.c, phi=e.phi) if drenado else dict(cu=e.cu)))
+    return dict(r, qb=V / (B * L), qh=r["rc"] + r["rq"], qd=hc.de_calculo(r, z.coeficientes.cte_Rv, drenado), B=B, L=L, V=V, q=q, g_ef=g)
+
+
 def hundimiento(z: Zapata, b: _Base, e: Estrato, drenado: bool) -> dict[str, float]:
     """Resistencia característica al hundimiento (EN 1997-1 Anexo D.3 y D.4), con todos los términos intermedios."""
-    ex, ey, V = b.ex, b.ey, b.V
-    if not drenado:                                # tensiones totales: V y q sin descontar el agua
-        V = b.V_total
-        ex, ey = b.My / V, b.Mx / V
-    lx, ly = pr.area_eficaz(ex, ey, z.Lx, z.Ly)
+    V, lx, ly = _apoyo(z, b, drenado)
     B, L = min(lx, ly), max(lx, ly)
     A = B * L
     if B <= 0:
@@ -117,31 +145,29 @@ def hundimiento(z: Zapata, b: _Base, e: Estrato, drenado: bool) -> dict[str, flo
     H_B = b.c.Vx if lx <= ly else b.c.Vy
     theta = math.degrees(math.atan2(abs(H_B), abs(H_L)))
     iq, ic, ig = inclination_factors(b.H, V, A, e.c, e.phi, B_eff=B, L_eff=L, load_direction=theta)
-    # Peso específico eficaz en la cuña, de altura B' bajo la base
-    zw = z.nivel_freatico
-    g_ef = e.gamma
-    if zw is not None and zw < z.D + B:
-        f = max(zw - z.D, 0.0) / B
-        sat = e.gamma_sat or e.gamma            # sin γsat, γ da menos resistencia
-        g_ef = (sat - GAMMA_W) * (1 - f) + min(e.gamma, sat) * f
+    g_ef = _gamma_cuna(z, e, B)
     t = (e.c * Nc * sc * max(ic, 0.0) * gc, q_ef * Nq * sq * iq * gq, 0.5 * g_ef * B * Ng * sg * ig * gg)
     r = sum(t)
     return dict(R=r * A, B=B, L=L, A=A, V=V, q=q_ef, c=e.c, phi=e.phi, g_ef=g_ef, Nq=Nq, Nc=Nc, Ng=Ng,
                 sq=sq, sc=sc, sg=sg, iq=iq, ic=ic, ig=ig, gc=gc, gq=gq, gg=gg, r=r)
 
 
-def hundimiento_critico(z: Zapata) -> Optional[dict]:
-    """Desarrollo de la comprobación de hundimiento más desfavorable, para la memoria."""
+def hundimiento_critico(z: Zapata, cte: bool = False) -> Optional[dict]:
+    """Desarrollo de la comprobación de hundimiento más desfavorable, para la memoria. ``cte``: la del CTE DB SE-C."""
     peor = None
-    for b in (_Base(z, c) for c in generar(z)["ELU"]):
+    for b in (_Base(z, c) for c in generar(z)["ELS-car" if cte else "ELU"]):
         if not b.dentro:
             return None
         for e in estratos_influencia(z):
             for dren in (True, False):
                 if (e.phi if dren else e.cu) is None:
                     continue
-                r = hundimiento(z, b, e, dren)
-                u = _ratio(r["V"], r["R"] / z.coeficientes.gamma_Rv) if r["A"] else math.inf
+                if cte:
+                    r = hundimiento_cte(z, b, e, dren)
+                    u = _ratio(r["qb"], r["qd"])
+                else:
+                    r = hundimiento(z, b, e, dren)
+                    u = _ratio(r["V"], r["R"] / z.coeficientes.gamma_Rv) if r["A"] else math.inf
                 if peor is None or u > peor["u"]:
                     peor = dict(r, u=u, drenado=dren, estrato=e.nombre, comb=b.c.nombre, H=b.H, ex=b.ex, ey=b.ey)
     return peor
@@ -191,7 +217,7 @@ def capa_profunda(ds: float, B: float, L: float, A: float, H: float, e: Estrato,
     return ds, max(r, 0.0) / gamma_Rv
 
 
-def _profundos(z: Zapata, elu: list[_Base]) -> tuple[list[tuple], list[str]]:
+def _profundos(z: Zapata, bases: list[_Base], cte: bool = False) -> tuple[list[tuple], list[str]]:
     """(filas de comprobación, estratos sin datos a los que llega más del 20 % de su σ'v0)."""
     filas, sin = [], []
     tf = z.talud_frontal
@@ -199,7 +225,7 @@ def _profundos(z: Zapata, elu: list[_Base]) -> tuple[list[tuple], list[str]]:
     quita = max(tension_efectiva(z, z.D) - tf.q, 0.0) if tf else 0.0
     for e, techo in estratos_profundos(z):
         t, s = techo - z.D, tension_efectiva(z, techo)
-        for b in elu:
+        for b in bases:
             if not b.dentro:
                 continue
             lx, ly = pr.area_eficaz(b.ex, b.ey, z.Lx, z.Ly)
@@ -217,7 +243,11 @@ def _profundos(z: Zapata, elu: list[_Base]) -> tuple[list[tuple], list[str]]:
                 if (e.phi if dren else e.cu) is None:
                     continue
                 g = (e.gamma_sat or e.gamma) - GAMMA_W if mojado and dren else e.gamma
-                Ed, Rd = capa_profunda(ds, B, L, B * L, b.H, e, dren, max(s - quita, 0.0), g, z.coeficientes.gamma_Rv, xi, theta)
+                q = max(s - quita, 0.0)
+                if cte:
+                    Ed, Rd = ds, hc.neta_profunda(ds, B, L, H_B, H_L, q, g, z.coeficientes.cte_Rv, xi=xi, **(dict(c=e.c, phi=e.phi) if dren else dict(cu=e.cu)))
+                else:
+                    Ed, Rd = capa_profunda(ds, B, L, B * L, b.H, e, dren, q, g, z.coeficientes.gamma_Rv, xi, theta)
                 filas.append((_ratio(Ed, Rd), Ed, Rd, b.c.nombre,
                               f"{e.nombre}, {'drenado' if dren else 'sin drenaje'}, a {_n(t)} m bajo la base; reparto 2:1, tensiones netas"))
     return filas, sin
@@ -230,6 +260,13 @@ def phi_base(e: Estrato) -> float:
 
 def origen_phi_base(e: Estrato) -> str:
     return "" if e.phi_cv else "; sin φ'cv, δ sale de 3/4·φ' (CTE 4.2.3.1)"
+
+
+def delta_cte(e: Estrato) -> tuple[float, str]:
+    """(δ en grados, de dónde sale): 3/4·φ' (CTE DB SE-C 4.2.3.1(4)) o φ'cv si es menor."""
+    if e.phi and e.phi_cv and 0.75 * e.phi < e.phi_cv:
+        return 0.75 * e.phi, "; 3/4·φ' (CTE 4.2.3.1), menor que φ'cv"
+    return phi_base(e), origen_phi_base(e)
 
 
 def _tension(z: Zapata, b: _Base) -> float:
@@ -429,9 +466,7 @@ def _deslizamiento(z: Zapata, bases: list[_Base], gamma_R: float, datos: tuple[s
                             Ed=0.0, unidad="kN", aprovechamiento=0.0, detalle="Sin esfuerzo horizontal.")
     if e.phi is None and e.cu is None:
         return _sin(*datos, f"Falta φ' o cu en «{e.nombre}».")
-    phi, origen = (phi_base(e), origen_phi_base(e)) if e.phi or e.phi_cv else (None, "")
-    if cte and e.phi and e.phi_cv and 0.75 * e.phi < e.phi_cv:
-        phi, origen = 0.75 * e.phi, "; 3/4·φ' (CTE 4.2.3.1), menor que φ'cv"
+    phi, origen = (delta_cte(e) if cte else (phi_base(e), origen_phi_base(e))) if e.phi or e.phi_cv else (None, "")
     filas = []
     for b in bases:
         if not b.dentro:
@@ -449,6 +484,61 @@ def _deslizamiento(z: Zapata, bases: list[_Base], gamma_R: float, datos: tuple[s
     return _comp(*datos, filas, "kN")
 
 
+def _hundimiento(z: Zapata, bases: list[_Base], cte: bool) -> list[Comprobacion]:
+    """Hundimiento con los estratos próximos, con los profundos y con q_Rk. EN 1997-1 con ``bases`` en ELU, o CTE con ``bases`` característico."""
+    g, out = z.coeficientes, []
+    pie, marca = ("_cte", " (CTE)") if cte else ("", "")
+    datos = ("hundimiento" + pie, "Hundimiento" + marca, hc.NORMA if cte else "EN 1997-1 §6.5.2 y Anexo D")
+    if not bases:
+        return [_sin(*datos, "No hay combinaciones ELS-car.")]
+    zona = estratos_influencia(z)
+    sin_datos = [e.nombre for e in zona if e.phi is None and e.cu is None]
+    llanos = [e.nombre for e in zona if z.talud_frontal and e.phi is not None and e.phi <= z.talud_frontal.beta]
+    con_q = z.q_adm is not None or z.q_Rk is not None
+    filas = []
+    for b in bases:
+        if not b.dentro:
+            filas.append((math.inf, b.V, 0.0, b.c.nombre, "la resultante cae fuera de la zapata o hay levantamiento"))
+            continue
+        for e in zona:
+            for dren in (True, False):
+                if (e.phi if dren else e.cu) is None or (dren and e.nombre in llanos):
+                    continue
+                if cte:
+                    r = hundimiento_cte(z, b, e, dren)
+                    Ed, Rd = r["qb"], r["qd"]
+                else:
+                    r = hundimiento(z, b, e, dren)
+                    Ed, Rd = r.get("V", b.V), r["R"] / g.gamma_Rv
+                filas.append((_ratio(Ed, Rd), Ed, Rd, b.c.nombre, f"{e.nombre}, {'drenado' if dren else 'sin drenaje'}; B'×L' = {_n(r['B'])}×{_n(r['L'])} m"
+                              + (f"; acciones características, γR = {_n(g.cte_Rv)}" + ("" if dren else " en la cohesión") if cte else "")))
+    # Un estrato sin datos no tapa a otro que falla
+    c = _comp(*datos, filas, "kPa" if cte else "kN") if filas else None
+    if c and (c.estado is Estado.NO_CUMPLE or not (llanos or sin_datos)):
+        out.append(c)
+    elif llanos:
+        out.append(_sin(*datos, f"φ' no supera la inclinación del talud en: {', '.join(llanos)}. La fórmula no vale."))
+    elif not con_q:
+        out.append(_sin(*datos, f"Falta φ' o cu en: {', '.join(sin_datos)}. Tampoco hay q_Rk ni tensión admisible."))
+    elif c:
+        c.detalle += f"; sin datos de {', '.join(sin_datos)}, que queda cubierto por la tensión del estudio"
+        out.append(c)
+    datos = ("hundimiento_profundo" + pie, "Hundimiento de estratos profundos" + marca, ("CTE DB SE-C Tabla 2.1" if cte else "EN 1997-1 §6.5.2") + ", zapata equivalente")
+    filas, sin = _profundos(z, bases, cte)
+    c = _comp(*datos, filas, "kPa") if filas else None
+    if sin and not con_q and not (c and c.estado is Estado.NO_CUMPLE):
+        out.append(_sin(*datos, f"Falta φ' o cu en: {', '.join(sin)}. Le llega más del 20 % de su tensión efectiva."))
+    elif c:
+        out.append(c)
+    if z.q_Rk is not None:
+        gR, filas = g.cte_Rv if cte else g.gamma_Rv, []
+        for b in bases:
+            q = _tension(z, b)
+            filas.append((q * gR / z.q_Rk, q, z.q_Rk / gR, b.c.nombre, f"V/A' {'con acciones características' if cte else 'en ELU'}, presión total; q_Rk dividida por {_n(gR)}"))
+        out.append(_comp("q_Rk" + pie, "Hundimiento con q_Rk del estudio" + marca, "CTE DB SE-C 4.2.2.1.1 y Tabla 2.1" if cte else "EN 1997-1 §6.5.2", filas, "kPa"))
+    return out
+
+
 def _geotecnia(z: Zapata, elu: list[_Base], car: list[_Base], con_global: bool = True, rigida: bool = True,
                partes: Optional[dict] = None) -> list[Comprobacion]:
     g = z.coeficientes
@@ -464,53 +554,12 @@ def _geotecnia(z: Zapata, elu: list[_Base], car: list[_Base], con_global: bool =
         filas.append((max(ux, uy), abs(e), L / 3, b.c.nombre, f"e_{eje} frente a L_{eje}/3"))
     out.append(_comp("excentricidad", "Excentricidad en ELU", "EN 1997-1 §6.5.4", filas, "m"))
 
-    # Hundimiento
-    datos = ("hundimiento", "Hundimiento", "EN 1997-1 §6.5.2 y Anexo D")
-    zona = estratos_influencia(z)
-    sin_datos = [e.nombre for e in zona if e.phi is None and e.cu is None]
-    llanos = [e.nombre for e in zona if z.talud_frontal and e.phi is not None and e.phi <= z.talud_frontal.beta]
-    con_q = z.q_adm is not None or z.q_Rk is not None
-    filas = []
-    for b in elu:
-        if not b.dentro:
-            filas.append((math.inf, b.V, 0.0, b.c.nombre, "la resultante cae fuera de la zapata o hay levantamiento"))
-            continue
-        for e in zona:
-            for dren in (True, False):
-                if (e.phi if dren else e.cu) is None or (dren and e.nombre in llanos):
-                    continue
-                r = hundimiento(z, b, e, dren)
-                Rd = r["R"] / g.gamma_Rv
-                Vd = r.get("V", b.V)
-                filas.append((_ratio(Vd, Rd), Vd, Rd, b.c.nombre,
-                              f"{e.nombre}, {'drenado' if dren else 'sin drenaje'}; "
-                              f"B'×L' = {_n(r['B'])}×{_n(r['L'])} m"))
-    # Un estrato sin datos no tapa a otro que falla
-    c = _comp(*datos, filas, "kN") if filas else None
-    if c and (c.estado is Estado.NO_CUMPLE or not (llanos or sin_datos)):
-        out.append(c)
-    elif llanos:
-        out.append(_sin(*datos, f"φ' no supera la inclinación del talud en: {', '.join(llanos)}. La fórmula no vale."))
-    elif not con_q:
-        out.append(_sin(*datos, f"Falta φ' o cu en: {', '.join(sin_datos)}. Tampoco hay q_Rk ni tensión admisible."))
-    elif c:
-        c.detalle += f"; sin datos de {', '.join(sin_datos)}, que queda cubierto por la tensión del estudio"
-        out.append(c)
-    datos = ("hundimiento_profundo", "Hundimiento de estratos profundos", "EN 1997-1 §6.5.2, zapata equivalente")
-    filas, sin = _profundos(z, elu)
-    c = _comp(*datos, filas, "kPa") if filas else None
-    if sin and not con_q and not (c and c.estado is Estado.NO_CUMPLE):
-        out.append(_sin(*datos, f"Falta φ' o cu en: {', '.join(sin)}. Le llega más del 20 % de su tensión efectiva."))
-    elif c:
-        out.append(c)
+    if ec7:
+        out += _hundimiento(z, elu, False)
+    if cte:
+        out += _hundimiento(z, car, True)
     if z.talud_frontal and con_global:
         out.append(_global(z, rigida))
-    if z.q_Rk is not None:
-        filas = []
-        for b in elu:
-            q = _tension(z, b)
-            filas.append((q * g.gamma_Rv / z.q_Rk, q, z.q_Rk / g.gamma_Rv, b.c.nombre, f"V/A' en ELU, presión total; q_Rk dividida por {_n(g.gamma_Rv)}"))
-        out.append(_comp("q_Rk", "Hundimiento con q_Rk del estudio", "EN 1997-1 §6.5.2", filas, "kPa"))
     if z.q_adm is not None:
         dq = ("q_adm", "Tensión admisible", "Estudio geotécnico, σ = V/A'")
         filas = []
@@ -1006,4 +1055,4 @@ def dimensionar(z: Zapata, relacion: Optional[float] = None, paso: float = 0.10,
     return r
 
 
-__all__ = ["comprobar", "dimensionar", "hundimiento", "tension_efectiva", "subpresion", "peso", "estratos_influencia"]
+__all__ = ["comprobar", "dimensionar", "hundimiento", "hundimiento_cte", "tension_efectiva", "subpresion", "peso", "estratos_influencia"]

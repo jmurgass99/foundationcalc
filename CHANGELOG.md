@@ -37,6 +37,9 @@
 
 ### Corregido
 
+- `zapatas`, `losas` y `muros`: el hundimiento se comprueba también con el CTE DB SE-C (Anejo F.1.1, γR = 3 con acciones características), y los `muros`,
+  además, a vuelco y deslizamiento. Antes podían dar CUMPLE sin cumplir el CTE. `q_Rk` se comprueba también dividida por 3. **Cambia resultados**.
+- `CoeficientesMuro.espana("otras")` queda solo con EN 1997-1, como en `zapatas`.
 - `zapatas` y `losas`: el vuelco y el deslizamiento se comprueban también con el CTE DB SE-C, Tabla 2.1. Antes, una zapata podía dar CUMPLE a vuelco
   sin cumplir el CTE, y no se avisaba. Se elige en `coeficientes.criterio_equilibrio`. **Cambia resultados**.
 - `zapatas`: el reparto de presiones se detenía por redondeo en combinaciones corrientes y dejaba sin comprobar la flexión, el cortante y el
