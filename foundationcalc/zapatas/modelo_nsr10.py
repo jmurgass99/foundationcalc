@@ -88,6 +88,7 @@ class ZapataNSR10(_Base):
     exc_x: float = Field(0.0, description="Posición del eje de la columna respecto al centro de la zapata, según X (m)")
     exc_y: float = 0.0
     fc: float = Field(21.0, ge=17, le=55, description="f'c (MPa)")
+    fc_columna: Optional[float] = Field(None, ge=17, description="f'c de la columna o pedestal que apoya en la zapata (MPa). Vacío = el mínimo de la norma, 17 o 21")
     fy: float = Field(420.0, ge=280, le=550)
     recubrimiento: float = Field(75.0, ge=20, description="Recubrimiento (mm)")
     contra_suelo: bool = Field(True, description="Vaciada contra el suelo: recubrimiento de 75 mm (C.7.7.1). False = sobre concreto de limpieza")

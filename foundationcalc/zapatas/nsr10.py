@@ -314,6 +314,11 @@ def _sismo(z: ZapataNSR10) -> list[Comprobacion]:
         return [_sin("sismo", "Combinaciones con sismo", "NSR-10 A.1.3.5 y A.3.7.2", "No se han dado fuerzas sísmicas (tipo E), y la norma las pide en todas las "
                      "zonas de amenaza. Si son nulas, dalas con valor cero.")]
     out = []
+    if z.combinaciones:                             # solo con las sísmicas se perderían los factores de la carga normal (Tablas H.2.4-1 y H.4.7-1)
+        falta = [n for n, t, g in (("servicio, D completa (B.2.3.1)", "servicio", 1.0), ("resistencia, 1,2·D o más (B.2.4.2)", "resistencia", 1.2))
+                 if not any(c.tipo == t and not c.sismo and c.factor_D >= g for c in z.combinaciones)]
+        if falta:
+            out.append(_sin("combinaciones_gravedad", "Combinaciones sin sismo", "NSR-10 B.2.3.1 y B.2.4.2", f"Entre las importadas no hay ninguna sin sismo de {' ni de '.join(falta)}."))
     if not z.licuefaccion_descartada:
         out.append(_sin("licuefaccion", "Licuación", "NSR-10 H.4.2.1 y H.7", "No consta que el estudio geotécnico la haya descartado."))
     if z.disipacion is None:
@@ -355,6 +360,11 @@ def longitud_gancho(db: float, fc: float, fy: float, recubrimiento: float) -> fl
     return max(0.24 * fy / min(math.sqrt(fc), 8.3) * db * f, 8 * db, 150.0)
 
 
+def _phi_v(z: ZapataNSR10, b: _Base) -> float:
+    """C.9.3.4(a), en una y en dos direcciones (el texto no distingue), sin comparar con el cortante de la rótula: del lado de la seguridad."""
+    return PHI_V_SISMO if b.c.sismo and z.disipacion != "DMI" else PHI_V
+
+
 class _Eje:
     """Solicitaciones envolventes y refuerzo en una dirección. Sección crítica en la cara de la columna o pedestal (C.15.4.2)."""
 
@@ -366,6 +376,7 @@ class _Eje:
         self.M_s = {1: 0.0, -1: 0.0}
         self.M = self.M_neg = 0.0
         self.comb = self.comb_neg = ""
+        self.exterior: dict[bool, Optional[float]] = {False: None, True: None}      # solo en Y: barra de la capa exterior, abajo y arriba (superior)
         # C.15.4.4.2: con separación uniforme, la banda central recibe As/β; tiene que llegar a γs = 2/(β + 1) del total
         beta = self.ancho / self.L
         self.banda = 2 * beta / (beta + 1) if beta > 1 else 1.0
@@ -382,9 +393,10 @@ class _Eje:
     def cortante(self, plano: pr.Plano, w: float, d: float, signo: float = 1.0) -> float:
         return max(0.0, *(signo * pr.vuelo(plano, w, self.eje, s, x + d, x + d)[0] for s, x in self.xs.items()))
 
-    def d(self, db: float) -> float:
+    def d(self, db: float, superior: bool = False) -> float:
         """Altura útil (m): las barras paralelas a X van en la capa exterior."""
-        return self.z.h - (self.z.recubrimiento + db * (0.5 if self.eje == "x" else 1.5)) / 1000
+        otra = 0.0 if self.eje == "x" else self.exterior[superior] or db
+        return self.z.h - (self.z.recubrimiento + otra + db / 2) / 1000
 
     def as_min(self) -> float:
         return cuantia_minima(self.z.fy) * self.ancho * self.z.h * 1e6
@@ -417,7 +429,7 @@ class _Eje:
         """(aprovechamiento, necesaria, disponible, con gancho) en mm, desde la cara de la columna (C.15.6.3)."""
         z = self.z
         _, As = self.barras(a)
-        d = self.d(a.diametro)
+        d = self.d(a.diametro, superior)
         cb = min(z.recubrimiento + a.diametro / 2, a.separacion / 2)
         psi_t = 1.3 if superior and z.h * 1e3 - z.recubrimiento - a.diametro > 300 else 1.0
         ld0 = longitud_desarrollo(a.diametro, z.fc, z.fy, cb, psi_t)
@@ -442,7 +454,7 @@ class _Eje:
         mejor, valor = None, math.inf
         for num in range(4, 9):
             db = BARRAS[num][0]
-            nec = max(self.as_flexion(M, self.d(db)) * (1.0 if superior else self.banda), self.as_min())
+            nec = max(self.as_flexion(M, self.d(db, superior)) * (1.0 if superior else self.banda), self.as_min())
             for s in SEPARACIONES:
                 a = Armado(diametro=db, separacion=s)
                 _, As = self.barras(a)
@@ -460,7 +472,7 @@ class _Eje:
     def calculado(self, a: Armado, cara: str, nec: float, gancho: bool = False) -> ArmadoNSR10:
         n, As = self.barras(a)
         return ArmadoNSR10(direccion=self.eje.upper(), cara=cara, diametro=a.diametro, separacion=a.separacion, n_barras=n, As=As,
-                           As_nec=nec if math.isfinite(nec) else self.as_min(), d=self.d(a.diametro), patilla=gancho)
+                           As_nec=nec if math.isfinite(nec) else self.as_min(), d=self.d(a.diametro, cara == "superior"), patilla=gancho)
 
 
 def _separacion(clave: str, nombre: str, a: Armado, h: float) -> Comprobacion:
@@ -513,7 +525,8 @@ def _punzonamiento(z: ZapataNSR10, planos, d: float, signo: float) -> Optional[C
             gv = 1 - 1 / (1 + 2 / 3 * math.sqrt(b1 / b2))
             J = d * b1 ** 3 / 6 + b1 * d ** 3 / 6 + d * b2 * b1 ** 2 / 2
             v += gv * Mu * b1 / 2 / J
-        filas.append((v / (PHI_V * vc), v, PHI_V * vc, b.c.nombre, f"b0 = {_n(b0)} m, d = {_n(d, 3)} m, Vu = {_n(Vu, 1)} kN"))
+        phi = _phi_v(z, b)
+        filas.append((v / (phi * vc), v, phi * vc, b.c.nombre, f"b0 = {_n(b0)} m, d = {_n(d, 3)} m, Vu = {_n(Vu, 1)} kN; φ = {_n(phi)}"))
     r = _comp(*datos, filas, "kPa")
     if not centrada and r.estado is Estado.CUMPLE:
         for eje, propio, otro in (("X", bx, by), ("Y", by, bx)):
@@ -523,16 +536,25 @@ def _punzonamiento(z: ZapataNSR10, planos, d: float, signo: float) -> Optional[C
     return r
 
 
-def _aplastamiento(z: ZapataNSR10, res: list[_Base]) -> Optional[Comprobacion]:
-    """Aplastamiento del concreto de la zapata bajo la columna, C.10.14 y C.15.8.1.1."""
+def _aplastamiento(z: ZapataNSR10, res: list[_Base]) -> list[Comprobacion]:
+    """Aplastamiento en las dos caras de la unión, C.10.14 y C.15.8.1.1. Lo que exceda la de la columna va por el refuerzo (C.15.8.1.2)."""
     lados = ((z.pilar_x, z.Lx - 2 * abs(z.exc_x)), (z.pilar_y, z.Ly - 2 * abs(z.exc_y)))
     k = min(2.0, *((min(L, c + 4 * z.h)) / c for c, L in lados))              # √(A2/A1), con pendiente 1:2 dentro de la zapata
     R = PHI_APL * 0.85 * z.fc * z.pilar_x * z.pilar_y * k * 1e3
     b = max(res, key=lambda b: b.c.N)
     if b.c.N <= 0:
-        return None
-    return _comp("aplastamiento", "Aplastamiento bajo la columna", "NSR-10 C.10.14.1 y C.15.8.1.1",
-                 [(b.c.N / R, b.c.N, R, b.c.nombre, f"√(A2/A1) = {_n(k)}; solo el axial y con el f'c de la zapata")], "kN")
+        return []
+    fc = z.fc_columna or (21.0 if z.sismica and z.disipacion != "DMI" else 17.0)
+    origen = "f'c de la columna" if z.fc_columna else "f'c de la columna sin dar: el mínimo de la norma"
+    Rc = PHI_APL * 0.85 * fc * z.pilar_x * z.pilar_y * 1e3
+    datos = ("aplastamiento_columna", "Aplastamiento en la base de la columna", "NSR-10 C.10.14.1 y C.15.8.1.1")
+    if b.c.N > Rc:
+        columna = _sin(*datos, f"Nu = {_n(b.c.N, 0)} kN y el concreto resiste {_n(Rc, 0)} kN ({origen}, {_n(fc, 0)} MPa): el refuerzo o los pasadores tienen que pasar "
+                               f"{_n(b.c.N - Rc, 0)} kN (C.15.8.1.2) y no se comprueban." + ("" if z.fc_columna else " Da «fc_columna»."))
+    else:
+        columna = _comp(*datos, [(b.c.N / Rc, b.c.N, Rc, b.c.nombre, f"solo el axial; {origen}, {_n(fc, 0)} MPa")], "kN")
+    return [_comp("aplastamiento", "Aplastamiento de la zapata bajo la columna", "NSR-10 C.10.14.1 y C.15.8.1.1",
+                  [(b.c.N / R, b.c.N, R, b.c.nombre, f"√(A2/A1) = {_n(k)}; solo el axial y con el f'c de la zapata")], "kN"), columna]
 
 
 def _concreto(z: ZapataNSR10, res: list[_Base]) -> tuple[list[Comprobacion], list[ArmadoNSR10], list[str]]:
@@ -554,9 +576,6 @@ def _concreto(z: ZapataNSR10, res: list[_Base]) -> tuple[list[Comprobacion], lis
     traccion = any(b.c.N < 0 for b in res)
     arranque_sismico = any(b.c.N < 0 and b.c.sismo for b in res) and z.disipacion != "DMI"
 
-    def phi_v(b):                                   # C.9.3.4(a), sin comparar con el cortante de la rótula: del lado de la seguridad
-        return PHI_V_SISMO if b.c.sismo and z.disipacion != "DMI" else PHI_V
-
     for eje in ejes:
         k, E = eje.eje, eje.eje.upper()
         for t in planos:
@@ -564,6 +583,7 @@ def _concreto(z: ZapataNSR10, res: list[_Base]) -> tuple[list[Comprobacion], lis
         dado = z.armado_x if k == "x" else z.armado_y
         a = dado or eje.elegir()
         puestos.append(a)
+        ejes[1].exterior[False] = puestos[0].diametro
         d, minimo = eje.d(a.diametro), eje.as_min()
         nec = eje.as_flexion(eje.M, d) * eje.banda
         u, l_nec, l_disp, gancho = eje.desarrollo(a)
@@ -585,8 +605,8 @@ def _concreto(z: ZapataNSR10, res: list[_Base]) -> tuple[list[Comprobacion], lis
                                   [(borde / lim, borde, lim, "", "con las n barras centradas; Rd = media separación máxima")], "mm"))
         filas = []
         for b, plano, w in planos:
-            V, R = eje.cortante(plano, w, d), phi_v(b) * eje.v_n(d)
-            filas.append((V / R, V, R, b.c.nombre, f"a d de la cara; φ = {_n(phi_v(b))}"))
+            V, R = eje.cortante(plano, w, d), _phi_v(z, b) * eje.v_n(d)
+            filas.append((V / R, V, R, b.c.nombre, f"a d de la cara; φ = {_n(_phi_v(z, b))}"))
         comp.append(_comp(f"cortante_{k}", f"Cortante en una dirección según {E}", "NSR-10 C.11.11.1.1 y C.11.2.1.1", filas, "kN"))
         comp.append(_comp(f"anclaje_{k}", f"Longitud de desarrollo según {E}", "NSR-10 C.15.6, C.12.2.3 y C.12.5",
                           [(u, l_nec, l_disp, eje.comb, "con gancho estándar" if gancho else "barra recta")], "mm"))
@@ -601,7 +621,9 @@ def _concreto(z: ZapataNSR10, res: list[_Base]) -> tuple[list[Comprobacion], lis
             a_sup = None
         sup = None
         if a_sup:
-            ds = eje.d(a_sup.diametro)
+            if k == "x":
+                ejes[1].exterior[True] = a_sup.diametro
+            ds = eje.d(a_sup.diametro, True)
             nec = eje.as_flexion(eje.M_neg, ds)
             u, l_nec, l_disp, gancho = eje.desarrollo(a_sup, True)
             sup = superior[k] = eje.calculado(a_sup, "superior", max(nec, minimo) if pide else nec, gancho)
@@ -624,13 +646,13 @@ def _concreto(z: ZapataNSR10, res: list[_Base]) -> tuple[list[Comprobacion], lis
         filas = []
         for b, plano, w in planos:
             if (V := eje.cortante(plano, w, 0.0, -1.0)) > 0:                 # no hay compresión del apoyo: en la cara (C.11.1.3)
-                R = phi_v(b) * eje.v_n(sup.d) if sup else PHI_SIMPLE * 0.11 * min(math.sqrt(z.fc), 8.3) * eje.ancho * (z.h - 0.05) * 1e3
+                R = _phi_v(z, b) * eje.v_n(sup.d) if sup else PHI_SIMPLE * 0.11 * min(math.sqrt(z.fc), 8.3) * eje.ancho * (z.h - 0.05) * 1e3
                 filas.append((V / R, V, R, b.c.nombre, "hacia abajo, en la cara de la columna" + ("" if sup else "; concreto simple, C.22.5.4")))
         if filas:
             comp.append(_comp(f"cortante_sup_{k}", f"Cortante del voladizo levantado según {E}", "NSR-10 C.11.2.1.1 y C.11.1.3", filas, "kN"))
 
     dm = sum(e.d(a.diametro) for e, a in zip(ejes, puestos)) / 2
-    comp += [c for c in (_punzonamiento(z, planos, dm, 1.0), _aplastamiento(z, res)) if c]
+    comp += [c for c in (_punzonamiento(z, planos, dm, 1.0), *_aplastamiento(z, res)) if c]
     if traccion:
         if len(superior) == 2:
             comp += [c for c in (_punzonamiento(z, planos, (superior["x"].d + superior["y"].d) / 2, -1.0),) if c]
@@ -644,6 +666,9 @@ def _concreto(z: ZapataNSR10, res: list[_Base]) -> tuple[list[Comprobacion], lis
 # --------------------------------------------------------------------- general
 def _avisos(z: ZapataNSR10) -> list[str]:
     out = ec.avisos_terreno(z)
+    if z.q_adm is None:
+        out.append("La capacidad portante es la de falla por cortante general. H.4.2.1 pide estudiar también la falla local y el punzonamiento del suelo: no se calculan, y en "
+                   "suelos sueltos o blandos pueden mandar.")
     out.append("Los factores de seguridad a volcamiento y deslizamiento de una zapata aislada no están en el Título H: los usados son criterio propio y se pueden cambiar.")
     if z.pedestal:
         out.append(f"El pedestal de {_n(z.pedestal)} m solo entra con su peso y con la altura a la que llegan los esfuerzos; su refuerzo no se comprueba.")

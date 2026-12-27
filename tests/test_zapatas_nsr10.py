@@ -136,6 +136,27 @@ def test_banda_central_en_zapata_rectangular():
     assert r["flexion_y"].Ed == pytest.approx(q * 3.0 * 0.55 ** 2 / 2 * 2 * 2 / 3, rel=2e-3)
 
 
+def test_aplastamiento_en_las_dos_caras():
+    """C.15.8.1.1: la columna no tiene la ayuda de √(A2/A1)."""
+    acc, k = [dict(nombre="D", tipo="D", N=1300), dict(nombre="L", tipo="L", N=600)], dict(Lx=3.0, Ly=3.0, h=0.8)
+    r = comprobar(zapata(acc, **k))
+    assert r["aplastamiento"].estado.value == "CUMPLE" and estado(r, "aplastamiento_columna") == "NO COMPROBADO" and r.estado == "INCOMPLETO"
+    r = comprobar(zapata(acc, fc_columna=35, **k))
+    assert r["aplastamiento_columna"].Rd == pytest.approx(0.65 * 0.85 * 35e3 * 0.16) and r["aplastamiento_columna"].Ed == pytest.approx(1.2 * 1300 + 1.6 * 600)
+    assert r.estado == "CUMPLE"
+
+
+def test_phi_de_cortante_con_sismo_en_dos_direcciones():
+    acc = [dict(nombre="D", tipo="D", N=900), dict(nombre="E", tipo="E", N=150, My=170, Vx=60)]
+    dmi, des = (comprobar(zapata(acc, sismo=False, Lx=2.8, Ly=2.8, h=0.6, disipacion=x))["punzonamiento"] for x in ("DMI", "DES"))
+    assert "E" in des.combinacion and des.Ed == dmi.Ed and des.Rd == pytest.approx(dmi.Rd * 0.60 / 0.75)
+
+
+def test_segunda_capa_apoya_en_la_primera():
+    r = comprobar(zapata(armado_x=Armado(diametro=25.4, separacion=150), armado_y=Armado(diametro=12.7, separacion=100)))
+    assert {a.direccion: a.d for a in r.armados} == pytest.approx({"X": 0.5 - 0.075 - 0.0127, "Y": 0.5 - 0.075 - 0.0254 - 0.00635})
+
+
 # ------------------------------------------------------------ nunca CUMPLE por falta de datos
 def test_completa_cumple():
     assert comprobar(zapata()).estado == "CUMPLE"
@@ -175,8 +196,12 @@ def test_combinaciones_importadas():
     def comb(*fs, **v):
         return [CombinacionNSR10(nombre=f"{t}{f}", tipo=t, factor_D=f, sismo=True, N=300 * f, **v) for t, f in fs]
     completas = (("resistencia", 1.2), ("resistencia", 0.9), ("servicio", 1.0), ("servicio", 0.6))
-    assert comprobar(zapata(combinaciones=comb(*completas, My=20, Vx=10))).estado == "CUMPLE"
-    assert estado(comprobar(zapata(combinaciones=comb(*completas[:3], My=20, Vx=10))), "vuelco") == "NO COMPROBADO"
+    sismicas = comb(*completas, My=20, Vx=10)
+    solo_sismo = comprobar(zapata(combinaciones=sismicas))
+    assert solo_sismo.estado == "INCOMPLETO" and estado(solo_sismo, "combinaciones_gravedad") == "NO COMPROBADO"
+    normales = [CombinacionNSR10(nombre=f"n{t}", tipo=t, factor_D=f, N=300 * f) for t, f in (completas[0], completas[2])]
+    assert comprobar(zapata(combinaciones=sismicas + normales)).estado == "CUMPLE"
+    assert estado(comprobar(zapata(combinaciones=sismicas[:3] + normales)), "vuelco") == "NO COMPROBADO"
     with pytest.raises(ValueError, match="servicio"):
         zapata(combinaciones=comb(*completas[:2]))
 

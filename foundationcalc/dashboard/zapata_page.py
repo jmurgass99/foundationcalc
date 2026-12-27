@@ -228,6 +228,7 @@ def _datos_nsr10(base: ZapataNSR10, v: int) -> dict:
         d["fy"] = num(c[1], "fy (MPa)", base.fy, 10.0)
         d["recubrimiento"] = num(c[2], "Recubrimiento (mm)", base.recubrimiento, 5.0)
         d["gamma_relleno"] = num(c[3], "γ relleno (kN/m³)", base.gamma_relleno, 0.5)
+        d["fc_columna"] = num(c[0], "f'c de la columna (MPa)", base.fc_columna, 1.0, help="Vacío: el mínimo de la norma, 17 MPa, o 21 con sismo en DMO o DES")
         d["contra_suelo"] = st.checkbox("Vaciada contra el suelo (75 mm de recubrimiento)", base.contra_suelo, key=f"nsr cs{v}")
         etiquetas = {"fs_capacidad": "Capacidad, indirecto", "fs_capacidad_sismo": "Capacidad con sismo, indirecto", "fsb": "Básico", "fsb_sismo": "Básico con sismo",
                      "fsb_nd": "Básico no drenado", "fs_deslizamiento": "Deslizamiento", "fs_deslizamiento_sismo": "Deslizamiento con sismo", "fs_vuelco": "Volcamiento"}
