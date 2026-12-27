@@ -60,6 +60,20 @@ El resultado es CUMPLE, NO CUMPLE o INCOMPLETO. Es INCOMPLETO cuando falta un da
 asiento): esa comprobación no se da por buena. Supone pilar centrado y situación persistente; el resto de hipótesis va al
 final de cada memoria y en [docs/LIMITACIONES.md](docs/LIMITACIONES.md).
 
+### Con la NSR-10 (Colombia)
+
+En la página web se elige en «Norma». En la línea de órdenes, la norma va en el JSON y la plantilla se pide con `--norma`:
+
+```bash
+foundationcalc-zapatas proyecto.json --csv columnas.csv --plantilla --norma NSR-10
+```
+
+Las acciones se dan sin mayorar, con `tipo` D, L, Lr, Gr, Le, W o E, y el programa genera las combinaciones de B.2.3 y B.2.4 (Decreto 092
+de 2011). `E` son las fuerzas sísmicas ya reducidas (Fs/R). En `W`, `servicio` es la relación entre el viento de servicio y el de
+resistencia. El refuerzo se escribe con las barras del C.3.5: `12 No. 4 c/190 mm` o `#5@20`. Comprueba capacidad portante (Título H o la
+admisible del estudio), volcamiento, deslizamiento, asentamiento, cortante en una y dos direcciones, flexión, refuerzo mínimo, desarrollo y
+aplastamiento, y dimensiona. Sin fuerzas sísmicas o sin descartar la licuación, el resultado es INCOMPLETO.
+
 ## Muros en ménsula
 
 La misma página web comprueba muros en ménsula: vuelco, deslizamiento, hundimiento, estabilidad global, asiento y armado,

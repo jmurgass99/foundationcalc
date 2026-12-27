@@ -17,6 +17,7 @@ from reportlab.platypus import KeepTogether, PageBreak, Paragraph, SimpleDocTemp
 
 from .calculo import hundimiento_critico, peso, subpresion
 from .modelo import Resultado, Zapata
+from .modelo_nsr10 import ZapataNSR10
 
 AZUL = colors.HexColor("#1f4e79")
 COLOR = {"CUMPLE": colors.HexColor("#1b7f3b"), "NO CUMPLE": colors.HexColor("#b3261e"),
@@ -170,7 +171,56 @@ def criterio_equilibrio(g) -> str:
                                          "ec7": "solo EN 1997-1 con el Anejo español. El CTE DB SE-C, obligatorio en edificación, no se comprueba."}[g.criterio_equilibrio]
 
 
+def _zapata_nsr10(r: Resultado) -> list:
+    z = r.zapata
+    c = z.criterios
+    est = ParagraphStyle("e", parent=_H2, textColor=COLOR[r.estado], fontSize=12)
+    s: list = [_p(f"Zapata {z.nombre}", _H1), _p(f"Resultado: {r.estado}", est), _croquis(r), Spacer(1, 4)]
+    s += [_p(t) for t in (
+        "Norma: NSR-10 (Decreto 926 de 2010, modificado por los Decretos 092 de 2011, 340 de 2012 y 945 de 2017). Suelo con las combinaciones de "
+        "B.2.3.1 y concreto con las de B.2.4.2.",
+        f"{'Pedestal' if z.pedestal else 'Columna'} {n(z.pilar_x)} × {n(z.pilar_y)} m" + (f", de {n(z.pedestal)} m de altura; los esfuerzos se dan en su cara superior" if z.pedestal else "")
+        + (f", descentrada {n(z.exc_x)} m en X y {n(z.exc_y)} m en Y" if z.exc_x or z.exc_y else "")
+        + f". Concreto f'c = {n(z.fc, 0)} MPa, acero fy = {n(z.fy, 0)} MPa, recubrimiento {n(z.recubrimiento, 0)} mm.",
+        f"Peso de zapata y relleno: {n(peso(z), 1)} kN. Subpresión en la base: {n(subpresion(z), 1)} kPa.",
+        f"Factores del Título H. Capacidad portante, indirecto (Tabla H.4.7-1): {n(c.fs_capacidad)} y {n(c.fs_capacidad_sismo)} con sismo; básico (Tabla H.2.4-1): {n(c.fsb)}, "
+        f"{n(c.fsb_sismo)} con sismo y {n(c.fsb_nd)} no drenado.",
+        f"Criterio propio, porque el Título H no los fija en zapatas aisladas. Deslizamiento: {n(c.fs_deslizamiento)} y {n(c.fs_deslizamiento_sismo)} con sismo. Volcamiento: "
+        f"{n(c.fs_vuelco)}. En las combinaciones con 0,6·D basta el equilibrio.",
+        "φ de resistencia: flexión 0,90, cortante 0,75, aplastamiento 0,65, concreto simple 0,60"
+        + ("; cortante con sismo 0,60 (C.9.3.4)." if z.sismica and z.disipacion != "DMI" else "."))]
+    s.append(_p("Terreno", _H2))
+    s.append(_tabla(["Estrato", "Espesor (m)", "γ (kN/m³)", "γsat", "φ' (°)", "φ'cv", "c' (kPa)", "su (kPa)", "E (MPa)"],
+                    [[e.nombre, n(e.espesor), n(e.gamma, 1), n(e.gamma_sat, 1), n(e.phi, 1), n(e.phi_cv, 1), n(e.c, 1), n(e.cu, 1), n(e.E, 1)]
+                     for e in z.estratos], [34, 20, 20, 16, 16, 16, 18, 18, 18]))
+    s.append(_p(f"Nivel freático: {'no hay' if z.nivel_freatico is None else n(z.nivel_freatico) + ' m'}. Capacidad admisible del estudio: "
+                + ("no se da" if z.q_adm is None else f"{n(z.q_adm, 0)} kPa, bruta" + (f"; con sismo, {n(z.q_adm_sismo, 0)} kPa" if z.q_adm_sismo else ""))
+                + f". Coeficiente de fricción del estudio: {'no se da' if z.mu is None else n(z.mu)}. Terreno horizontal."))
+    s.append(_p("Esfuerzos " + ("en la cara superior del pedestal" if z.pedestal else "en la base de la columna"), _H2))
+    filas = [[a.nombre, a.tipo, a.grupo or "-", (a.direccion or "completa").upper() if a.tipo == "E" else n(a.servicio) if a.servicio else "-",
+              *(n(getattr(a, k), 1) for k in ("N", "Mx", "My", "Vx", "Vy"))] for a in z.acciones] or [
+        [x.nombre, x.tipo, f"{n(x.factor_D)}·D", "E" if x.sismo else "-", *(n(getattr(x, k), 1) for k in ("N", "Mx", "My", "Vx", "Vy"))] for x in z.combinaciones]
+    s.append(_tabla(["Nombre", "Tipo", "Grupo" if z.acciones else "Muerta", "Dir. / servicio" if z.acciones else "Sismo", "N (kN)", "Mx (kN·m)", "My (kN·m)", "Vx (kN)", "Vy (kN)"],
+                    filas, [34, 20, 18, 20, 17, 17, 17, 15, 15]))
+    s.append(_p(f"Comprobaciones ({r.n_combinaciones} combinaciones)", _H2))
+    s.append(_tabla_comprobaciones(r.comprobaciones))
+    s.append(_tabla_armado(r))
+    if r.avisos:
+        s.append(_p("Avisos", _H2))
+        s += [_p("• " + a) for a in r.avisos]
+    return s
+
+
+def _tabla_armado(r: Resultado) -> KeepTogether:
+    return KeepTogether([_p("Armado", _H2), _tabla(
+        ["Barras según", "Cara", "Armado", "As (cm²)", "As necesaria (cm²)", "Canto útil (m)"],
+        [[a.direccion, a.cara, a.texto, n(a.As / 100), n(a.As_nec / 100), n(a.d, 3)] for a in r.armados],
+        [24, 22, 52, 22, 32, 22])] if r.armados else [_p("Sin armado: el hormigón no se ha podido comprobar; el motivo está en la tabla anterior.")])
+
+
 def _zapata(r: Resultado) -> list:
+    if isinstance(r.zapata, ZapataNSR10):
+        return _zapata_nsr10(r)
     z, g = r.zapata, r.zapata.coeficientes
     est = ParagraphStyle("e", parent=_H2, textColor=COLOR[r.estado], fontSize=12)
     s: list = [_p(f"Zapata {z.nombre}", _H1), _p(f"Resultado: {r.estado}", est), _croquis(r), Spacer(1, 4)]
@@ -203,10 +253,7 @@ def _zapata(r: Resultado) -> list:
                         [[a.nombre, *(n(getattr(a, k), 1) for k in ("N", "Mx", "My", "Vx", "Vy"))] for a in q.acciones or q.combinaciones], [54, 24, 24, 24, 24, 24]))
     s.append(_p(f"Comprobaciones ({r.n_combinaciones} combinaciones)", _H2))
     s.append(_tabla_comprobaciones(r.comprobaciones))
-    s.append(KeepTogether([_p("Armado", _H2), _tabla(
-        ["Barras según", "Cara", "Armado", "As (cm²)", "As necesaria (cm²)", "Canto útil (m)"],
-        [[a.direccion, a.cara, a.texto, n(a.As / 100), n(a.As_nec / 100), n(a.d, 3)] for a in r.armados],
-        [24, 22, 52, 22, 32, 22])] if r.armados else [_p("Sin armado: el hormigón no se ha podido comprobar; el motivo está en la tabla anterior.")]))
+    s.append(_tabla_armado(r))
     s += _desarrollo(z)
     if r.avisos:
         s.append(_p("Avisos", _H2))
@@ -228,6 +275,19 @@ HIPOTESIS = (
     "Las cargas permanentes de distinto origen se mayoran por separado (EN 1990, nota 3 de la Tabla A1.2(B)). Sin origen declarado, van "
     "con el peso las que solo comprimen en vertical y las demás se toman independientes.",
     "El sismo solo se comprueba si se dan sus esfuerzos. No se comprueban situaciones accidentales (EN 1990, 6.11) ni la unión pilar-zapata (esperas).",
+)
+
+
+HIPOTESIS_NSR10 = (
+    "Zapata rígida; presiones lineales sin tracciones, también con despegue biaxial.",
+    "Capacidad portante con la formulación del Anexo D de EN 1997-1, sin factores de profundidad, área eficaz y terreno horizontal: el Título H admite cualquier "
+    "método de plasticidad o equilibrio límite documentado (H.4.2.1). Se piden a la vez el factor indirecto y el básico (H.2.4.4).",
+    "La capacidad admisible del estudio se compara con la presión máxima bruta, no con la media.",
+    "Las tablas del Título H no tienen fila para viento: se le exige lo mismo que a la carga gravitacional.",
+    "Con sismo no se usa la resistencia no drenada (Tabla H.2.4-1).",
+    "No se incluyen empujes de tierra (H), fluidos (F) ni efectos de temperatura y retracción (T) de la estructura.",
+    "No se comprueban el refuerzo de la columna o del pedestal, los pasadores, las vigas de amarre (A.3.6.4.2, C.15.13), la fisuración ni los asentamientos diferenciales.",
+    "El asentamiento es elástico: no incluye consolidación ni la influencia de zapatas vecinas.",
 )
 
 
@@ -259,7 +319,8 @@ def memoria_pdf(resultados: Union[Resultado, Iterable[Resultado]], proyecto: str
         if s:
             s.append(PageBreak())
         s += _zapata(r)
-    s.append(KeepTogether([_p("Hipótesis y límites", _H2), *[_p("• " + t) for t in HIPOTESIS]]))
+    nsr = bool(rs) and isinstance(rs[0].zapata, ZapataNSR10)
+    s.append(KeepTogether([_p("Hipótesis y límites", _H2), *[_p("• " + t) for t in (HIPOTESIS_NSR10 if nsr else HIPOTESIS)]]))
     return _montar(s, proyecto, autor)
 
 

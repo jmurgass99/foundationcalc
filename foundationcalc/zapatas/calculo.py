@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import operator
 from types import SimpleNamespace
-from typing import Optional
+from typing import Callable, Optional
 
 import numpy as np
 
@@ -26,6 +26,7 @@ from . import presiones as pr
 from . import sismo, talud
 from .combinaciones import Comb, aviso_origen, generar, selecciones, solo_peso
 from .modelo import Armado, ArmadoCalculado, Comprobacion, Estado, Estrato, Resultado, Zapata
+from .modelo_nsr10 import ZapataNSR10
 
 GAMMA_W = 9.81
 DIAMETROS = (12, 16, 20, 25)
@@ -217,8 +218,11 @@ def capa_profunda(ds: float, B: float, L: float, A: float, H: float, e: Estrato,
     return ds, max(r, 0.0) / gamma_Rv
 
 
-def _profundos(z: Zapata, bases: list[_Base], cte: bool = False) -> tuple[list[tuple], list[str]]:
-    """(filas de comprobación, estratos sin datos a los que llega más del 20 % de su σ'v0)."""
+def _profundos(z: Zapata, bases: list[_Base], cte: bool = False, gamma_R: Optional[float] = None, no_drenado: bool = True) -> tuple[list[tuple], list[str]]:
+    """(filas de comprobación, estratos sin datos a los que llega más del 20 % de su σ'v0). Con ``no_drenado`` = False, cu no cuenta como dato.
+
+    ``gamma_R``: divisor de la resistencia; vacío = γR;v de los coeficientes de la zapata.
+    """
     filas, sin = [], []
     tf = z.talud_frontal
     xi = tf.angulo if tf else 0.0
@@ -231,7 +235,7 @@ def _profundos(z: Zapata, bases: list[_Base], cte: bool = False) -> tuple[list[t
             lx, ly = pr.area_eficaz(b.ex, b.ey, z.Lx, z.Ly)
             Bx, By = lx + t, ly + t
             ds = max(b.V - tension_efectiva(z, z.D) * lx * ly, 0.0) / (Bx * By)
-            if e.phi is None and e.cu is None:
+            if e.phi is None and (e.cu is None or not no_drenado):
                 if ds >= 0.2 * s and e.nombre not in sin:
                     sin.append(e.nombre)
                 continue
@@ -240,14 +244,14 @@ def _profundos(z: Zapata, bases: list[_Base], cte: bool = False) -> tuple[list[t
             theta = math.degrees(math.atan2(abs(H_B), abs(H_L)))
             mojado = z.nivel_freatico is not None and z.nivel_freatico < techo + B
             for dren in (True, False):
-                if (e.phi if dren else e.cu) is None:
+                if (e.phi if dren else e.cu) is None or not (dren or no_drenado):
                     continue
                 g = (e.gamma_sat or e.gamma) - GAMMA_W if mojado and dren else e.gamma
                 q = max(s - quita, 0.0)
                 if cte:
                     Ed, Rd = ds, hc.neta_profunda(ds, B, L, H_B, H_L, q, g, z.coeficientes.cte_Rv, xi=xi, **(dict(c=e.c, phi=e.phi) if dren else dict(cu=e.cu)))
                 else:
-                    Ed, Rd = capa_profunda(ds, B, L, B * L, b.H, e, dren, q, g, z.coeficientes.gamma_Rv, xi, theta)
+                    Ed, Rd = capa_profunda(ds, B, L, B * L, b.H, e, dren, q, g, gamma_R or z.coeficientes.gamma_Rv, xi, theta)
                 filas.append((_ratio(Ed, Rd), Ed, Rd, b.c.nombre,
                               f"{e.nombre}, {'drenado' if dren else 'sin drenaje'}, a {_n(t)} m bajo la base; reparto 2:1, tensiones netas"))
     return filas, sin
@@ -958,8 +962,12 @@ def avisos_terreno(z: Zapata) -> list[str]:
     return out
 
 
-def comprobar(z: Zapata) -> Resultado:
-    """Comprueba la zapata con todas las combinaciones y elige el armado si no se ha dado."""
+def comprobar(z: Zapata | ZapataNSR10) -> Resultado:
+    """Comprueba la zapata con todas las combinaciones y elige el armado si no se ha dado. La norma es la del modelo de datos."""
+    if isinstance(z, ZapataNSR10):
+        from . import nsr10
+
+        return nsr10.comprobar(z)
     return _comprobar(z)
 
 
@@ -995,21 +1003,41 @@ def sin_numero_de_barras(z: Zapata) -> None:
                          "cambia el ancho. Quita n, o el armado entero, y vuelve a dimensionar")
 
 
-def dimensionar(z: Zapata, relacion: Optional[float] = None, paso: float = 0.10, L_max: float = 8.0,
-                h_min: float = 0.40, h_max: float = 1.50) -> Resultado:
+def dimensionar(z: Zapata | ZapataNSR10, relacion: Optional[float] = None, paso: float = 0.10, L_max: float = 8.0,
+                h_min: Optional[float] = None, h_max: float = 1.50) -> Resultado:
     """Busca la zapata de menor volumen que cumple, conservando la proporción Lx/Ly (``relacion``; por defecto, la dada).
 
     Un pilar descentrado conserva su distancia al borde más próximo. Las comprobaciones sin datos no bloquean la búsqueda, pero el resultado queda
-    marcado INCOMPLETO. Lanza ``ValueError`` si nada cumple dentro de los límites.
+    marcado INCOMPLETO. Lanza ``ValueError`` si nada cumple dentro de los límites. ``h_min``: 0,40 m, o 0,30 m con la NSR-10.
     """
+    if isinstance(z, ZapataNSR10):
+        from . import nsr10
+
+        return nsr10.dimensionar(z, relacion, paso, L_max, h_min or 0.30, h_max)
+    combs = generar(z)
+    c_sis = sismo.combinaciones(z)
+
+    def terreno(t: Zapata) -> list[Comprobacion]:
+        elu, car = ([_Base(t, c) for c in combs[k]] for k in ("ELU", "ELS-car"))
+        return _geotecnia(t, elu, car, False) + [_asiento(t, car)] + sismo.comprobaciones(t, [_Base(t, c) for c in c_sis])
+
+    # La estabilidad global es lenta: se mira al final
+    mejor = buscar(z, terreno, lambda t: _comprobar(t, False), relacion, paso, L_max, h_min or 0.40, h_max)
+    r = comprobar(mejor)
+    if any(c.clave in ("global", "sismo_talud") and c.estado is Estado.NO_CUMPLE for c in r.comprobaciones):
+        raise ValueError(f"la zapata de {_n(mejor.Lx)}×{_n(mejor.Ly)}×{_n(mejor.h)} m cumple todo salvo la estabilidad global junto al talud: "
+                         "aléjala del talud o baja el plano de apoyo")
+    return r
+
+
+def buscar(z, terreno: Callable, completa: Callable, relacion: Optional[float], paso: float, L_max: float, h_min: float, h_max: float):
+    """Zapata de menor volumen sin ningún NO CUMPLE. ``terreno(t)`` da las comprobaciones rápidas y ``completa(t)``, el resultado con el hormigón."""
     sin_numero_de_barras(z)
     rel = relacion or z.Lx / z.Ly
     red = lambda v: round(math.ceil(v / paso - 1e-9) * paso, 3)      # noqa: E731
-    mejor: Optional[Zapata] = None
+    mejor = None
     vol = math.inf
     motivo = ""
-    combs = generar(z)
-    c_sis = sismo.combinaciones(z)
     borde = {k: (L / 2 - abs(e), math.copysign(1, e) if e else 0.0) for k, L, e in (("exc_x", z.Lx, z.exc_x), ("exc_y", z.Ly, z.exc_y))}
     n_h = int(round((h_max - h_min) / 0.05)) + 1
     for i in range(n_h):
@@ -1028,13 +1056,11 @@ def dimensionar(z: Zapata, relacion: Optional[float] = None, paso: float = 0.10,
             if any(borde[k][1] * v < 0 for k, v in exc.items()):
                 continue
             t = z.model_copy(update=dict(Lx=Lx, Ly=Ly, h=h, **exc))
-            elu, car = ([_Base(t, c) for c in combs[k]] for k in ("ELU", "ELS-car"))
-            geo = _geotecnia(t, elu, car, False) + [_asiento(t, car)] + sismo.comprobaciones(t, [_Base(t, c) for c in c_sis])
-            falla = [c for c in geo if c.estado is Estado.NO_CUMPLE]
+            falla = [c for c in terreno(t) if c.estado is Estado.NO_CUMPLE]
             if falla:
                 motivo = falla[0].nombre
                 continue
-            r = _comprobar(t, False)             # la estabilidad global es lenta: se mira al final
+            r = completa(t)
             if any(c.clave == "flexion" for c in r.comprobaciones):         # solo existe si el hormigón ha quedado sin comprobar
                 motivo = "hormigón sin comprobar"
                 continue
@@ -1048,11 +1074,7 @@ def dimensionar(z: Zapata, relacion: Optional[float] = None, paso: float = 0.10,
             break
     if mejor is None:
         raise ValueError(f"ninguna zapata de hasta {L_max:g} m de lado y {h_max:g} m de canto cumple (falla: {motivo or 'geometría'})")
-    r = comprobar(mejor)
-    if any(c.clave in ("global", "sismo_talud") and c.estado is Estado.NO_CUMPLE for c in r.comprobaciones):
-        raise ValueError(f"la zapata de {_n(mejor.Lx)}×{_n(mejor.Ly)}×{_n(mejor.h)} m cumple todo salvo la estabilidad global junto al talud: "
-                         "aléjala del talud o baja el plano de apoyo")
-    return r
+    return mejor
 
 
 __all__ = ["comprobar", "dimensionar", "hundimiento", "hundimiento_cte", "tension_efectiva", "subpresion", "peso", "estratos_influencia"]

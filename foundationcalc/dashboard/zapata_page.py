@@ -6,10 +6,10 @@ import pandas as pd
 import streamlit as st
 from pydantic import ValidationError
 
-from foundationcalc.zapatas import PSI, AccionSismica, Coeficientes, Resultado, Zapata, comprobar, dimensionar, memoria_pdf
-from foundationcalc.zapatas.__main__ import _ejemplo
+from foundationcalc.zapatas import PSI, AccionSismica, Coeficientes, Resultado, Zapata, ZapataNSR10, comprobar, dimensionar, memoria_pdf
+from foundationcalc.zapatas.__main__ import _ejemplo, _ejemplo_nsr10
 from foundationcalc.zapatas.entrada import (
-    ARMADOS, GEOMETRIA, OPCIONALES, PLANTILLA_CSV, calcular_lote, leer_armado, leer_csv, leer_texto, pilares_a_csv, procesos_disponibles,
+    ARMADOS, GEOMETRIA, OPCIONALES, PLANTILLA_CSV, PLANTILLA_CSV_NSR10, calcular_lote, leer_armado, leer_csv, leer_proyecto, leer_texto, pilares_a_csv, procesos_disponibles,
     tabla_a_csv, tabla_lote, texto_armado,
 )
 
@@ -171,6 +171,72 @@ def _datos(base: Zapata, v: int) -> dict:
     return d
 
 
+_COLS_NSR = ["nombre", "tipo", "grupo", "direccion", "servicio", *_ESFUERZOS]
+
+
+def _datos_nsr10(base: ZapataNSR10, v: int) -> dict:
+    """Formulario de la NSR-10. Devuelve los campos de ``ZapataNSR10``."""
+    def num(sitio, etiqueta, valor, paso=0.05, minimo=0.0, **kw):
+        return sitio.number_input(etiqueta, value=None if valor is None else float(valor), step=paso, min_value=minimo, key=f"nsr {etiqueta}{v}", **kw)
+
+    d = base.model_dump()
+    c = st.columns(4)
+    d["nombre"] = c[0].text_input("Nombre", base.nombre, key=f"nsr nombre{v}")
+    d["pilar_x"] = num(c[1], "Columna o pedestal, lado X (m)", base.pilar_x)
+    d["pilar_y"] = num(c[2], "Columna o pedestal, lado Y (m)", base.pilar_y)
+    d["pedestal"] = num(c[3], "Altura del pedestal (m)", base.pedestal, help="Los esfuerzos se dan en su cara superior")
+    c = st.columns(4)
+    d["Lx"] = num(c[0], "Lx (m)", base.Lx, 0.1, help="Al dimensionar solo se conserva la proporción Lx/Ly")
+    d["Ly"] = num(c[1], "Ly (m)", base.Ly, 0.1)
+    d["h"] = num(c[2], "Espesor h (m)", base.h)
+    d["D"] = num(c[3], "Profundidad de apoyo D (m)", base.D, 0.1)
+    c = st.columns(4)
+    d["nivel_freatico"] = num(c[0], "Nivel freático (m, vacío si no hay)", base.nivel_freatico, 0.1)
+    for k, x in enumerate("xy"):
+        d[f"exc_{x}"] = num(c[k + 1], f"Columna descentrada según {x.upper()} (m)", getattr(base, f"exc_{x}"), minimo=None)
+    disip = [None, "DMI", "DMO", "DES"]
+    d["disipacion"] = c[3].selectbox("Disipación de energía", disip, disip.index(base.disipacion), format_func=lambda x: x or "Sin definir", key=f"nsr dis{v}")
+
+    st.markdown("**Esfuerzos nominales** en la base de la columna o en la cara superior del pedestal (kN, kN·m; N positivo comprime)")
+    acc = pd.DataFrame([a.model_dump() for a in base.acciones], columns=_COLS_NSR)
+    acc = acc.astype({k: float for k in ("servicio", *_ESFUERZOS)} | {k: object for k in _COLS_NSR[:4]})
+    acc = st.data_editor(acc, num_rows="dynamic", width="stretch", key=f"nsr acc{v}", column_config={
+        "tipo": st.column_config.SelectboxColumn(options=["D", "L", "Lr", "Gr", "Le", "W", "E"], required=True,
+                                                 help="Muerta, viva, cubierta, granizo, empozamiento, viento (velocidad de B.2.4) y sismo (Fs/R)"),
+        "grupo": st.column_config.TextColumn(help="Las del mismo tipo y grupo no actúan a la vez"),
+        "direccion": st.column_config.SelectboxColumn("dirección", options=["x", "y"], help="Solo sismo: 100 % en una y 30 % en la otra. Vacío: hipótesis ya completa"),
+        "servicio": st.column_config.NumberColumn(help="Solo viento: el de B.2.3 entre el de B.2.4, p. ej. (28/35)² = 0,64. Vacío: 1")})
+    if base.combinaciones:
+        st.info("El proyecto trae combinaciones ya hechas. Se usan esas mientras la tabla de acciones esté vacía.")
+    d["acciones"] = _filas(acc)
+    if d["acciones"]:
+        d["combinaciones"] = []
+    st.markdown("**Terreno**, de arriba abajo (kN/m³, grados, kPa; E en MPa). Lo que dejes vacío no se comprueba.")
+    est = pd.DataFrame([e.model_dump() for e in base.estratos], columns=_COLS_EST).astype({k: float for k in _COLS_EST[1:]})
+    d["estratos"] = _filas(st.data_editor(est, num_rows="dynamic", width="stretch", key=f"nsr est{v}", column_config={
+        "gamma": "γ", "gamma_sat": "γ sat", "phi": "φ'", "phi_cv": "φ'cv", "c": "c'", "cu": "su", "espesor": "espesor (m)", "E": "E (MPa)"}))
+    c = st.columns(4)
+    d["q_adm"] = num(c[0], "Capacidad admisible bruta (kPa)", base.q_adm, 10.0, help="La del estudio geotécnico, ya con su factor de seguridad")
+    d["q_adm_sismo"] = num(c[1], "La misma con sismo (kPa)", base.q_adm_sismo, 10.0, help="Vacío: la de la izquierda")
+    d["mu"] = num(c[2], "Fricción base-suelo μ", base.mu, help="Vacío: tan(3/4·φ')")
+    d["asiento_limite"] = num(c[3], "Asentamiento límite (mm)", base.asiento_limite, 5.0)
+    d["q_adm_incluye_asentamiento"] = st.checkbox("La capacidad admisible del estudio ya está limitada por asentamientos", base.q_adm_incluye_asentamiento, key=f"nsr as{v}")
+    d["licuefaccion_descartada"] = st.checkbox("El estudio ha descartado la licuación", base.licuefaccion_descartada, key=f"nsr lic{v}")
+    with st.expander("Materiales y factores de seguridad"):
+        c = st.columns(4)
+        d["fc"] = num(c[0], "f'c (MPa)", base.fc, 1.0)
+        d["fy"] = num(c[1], "fy (MPa)", base.fy, 10.0)
+        d["recubrimiento"] = num(c[2], "Recubrimiento (mm)", base.recubrimiento, 5.0)
+        d["gamma_relleno"] = num(c[3], "γ relleno (kN/m³)", base.gamma_relleno, 0.5)
+        d["contra_suelo"] = st.checkbox("Vaciada contra el suelo (75 mm de recubrimiento)", base.contra_suelo, key=f"nsr cs{v}")
+        etiquetas = {"fs_capacidad": "Capacidad, indirecto", "fs_capacidad_sismo": "Capacidad con sismo, indirecto", "fsb": "Básico", "fsb_sismo": "Básico con sismo",
+                     "fsb_nd": "Básico no drenado", "fs_deslizamiento": "Deslizamiento", "fs_deslizamiento_sismo": "Deslizamiento con sismo", "fs_vuelco": "Volcamiento"}
+        c = st.columns(4)
+        d["criterios"] = {k: num(c[i % 4], t, getattr(base.criterios, k), 0.1) for i, (k, t) in enumerate(etiquetas.items())}
+        st.caption("Los de capacidad son del Título H. Los de deslizamiento y volcamiento son criterio propio: el Título H no los fija en zapatas aisladas.")
+    return d
+
+
 def tabla_comprobaciones(comprobaciones) -> None:
     icono = {"CUMPLE": "✅", "NO CUMPLE": "❌", "NO COMPROBADO": "⚠️"}
     st.dataframe(pd.DataFrame([{
@@ -191,13 +257,13 @@ def _mostrar(r: Resultado) -> None:
         st.warning(a)
 
 
-def _una(base: Zapata, v: int) -> None:
-    d = _datos(base, v)
+def _una(base: Zapata | ZapataNSR10, v: int) -> None:
+    d = _datos_nsr10(base, v) if isinstance(base, ZapataNSR10) else _datos(base, v)
     c = st.columns([1, 1, 3])
     dim = c[0].button("Dimensionar", type="primary", width="stretch")
     com = c[1].button("Comprobar", width="stretch")
     try:
-        z = Zapata.model_validate(d)
+        z = type(base).model_validate(d)
     except ValidationError as err:
         st.error(_error(err))
         return
@@ -246,17 +312,18 @@ def _lote() -> None:
         return
     st.write("Sube una tabla con las acciones de todos los pilares y, si ya las tienes, las medidas y el armado de cada zapata. "
              "Lo que la tabla deja vacío, y el terreno, los materiales y los coeficientes, salen de la otra pestaña.")
-    st.download_button("Plantilla CSV", "\ufeff" + PLANTILLA_CSV, "zapatas_entrada.csv", "text/csv")
+    norma = getattr(base, "norma", "EC")
+    st.download_button("Plantilla CSV", "\ufeff" + (PLANTILLA_CSV if norma == "EC" else PLANTILLA_CSV_NSR10), "zapatas_entrada.csv", "text/csv")
     f = st.file_uploader("CSV de zapatas", type=["csv", "txt"])
     if f is None:
         return
     ss = st.session_state
     try:
-        if ss.get("lote_fichero") != f.file_id:
+        if ss.get("lote_fichero") != (f.file_id, norma):
             ss.pop("lote_res", None)
             ss.pop("lote_fichero", None)
-            ss["lote_pilares"] = leer_csv(leer_texto(f.getvalue()))
-            ss["lote_fichero"], ss["lote_version"] = f.file_id, ss.get("lote_version", 0) + 1
+            ss["lote_pilares"] = leer_csv(leer_texto(f.getvalue()), norma)
+            ss["lote_fichero"], ss["lote_version"] = (f.file_id, norma), ss.get("lote_version", 0) + 1
         pilares = _cuadro(ss["lote_pilares"], ss["lote_version"])
     except ValueError as err:
         st.error(_error(err))
@@ -305,16 +372,24 @@ def _lote() -> None:
 
 def pagina() -> None:
     st.header("Zapata aislada")
-    st.caption("EN 1997-1 DA-2 con Anejo Nacional español y EN 1992-1-1. Situación persistente y, si das sus esfuerzos, sísmica.")
     f = st.file_uploader("Abrir proyecto (JSON)", type="json")
     if f is not None and st.session_state.get("zapata_fichero") != f.file_id:
         try:
-            st.session_state["zapata_base"] = Zapata.model_validate_json(f.getvalue())
+            base = leer_proyecto(f.getvalue())
+            st.session_state["zapata_base"] = base
+            st.session_state["zapata_norma"] = getattr(base, "norma", "EC")
             st.session_state["zapata_version"] = st.session_state.get("zapata_version", 0) + 1
         except ValidationError as err:
             st.error(_error(err))
         st.session_state["zapata_fichero"] = f.file_id
     st.session_state.setdefault("zapata_base", _ejemplo())
+    norma = st.radio("Norma", ["EC", "NSR-10"], horizontal=True, key="zapata_norma",
+                     format_func={"EC": "Eurocódigo y CTE (España)", "NSR-10": "NSR-10 (Colombia)"}.get)
+    if norma != getattr(st.session_state["zapata_base"], "norma", "EC"):            # al cambiar de norma se empieza de nuevo: las cargas no son las mismas
+        st.session_state["zapata_base"] = _ejemplo() if norma == "EC" else _ejemplo_nsr10()
+        st.session_state["zapata_version"] = st.session_state.get("zapata_version", 0) + 1
+    st.caption("EN 1997-1 DA-2 con Anejo Nacional español y EN 1992-1-1. Situación persistente y, si das sus esfuerzos, sísmica." if norma == "EC" else
+               "Títulos B, C y H, con las combinaciones del Decreto 092 de 2011. Al cambiar de norma se abre el ejemplo de la otra: los datos no se traducen.")
     una, lote = st.tabs(["Una zapata", "Cuadro de zapatas (CSV)"])
     st.session_state.pop("zapata_actual", None)
     with una:

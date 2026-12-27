@@ -8,6 +8,10 @@
   combinaciones EN 1990, vuelco, excentricidad, hundimiento, deslizamiento, asiento, flexión, cuantía mínima, cortante,
   punzonamiento, anclaje y fisuración; dimensionado, lotes desde CSV, memoria PDF, página web y orden `foundationcalc-zapatas`.
 
+- **NSR-10 (Colombia) en `zapatas`**, seleccionable con `ZapataNSR10`: combinaciones B.2.3 y B.2.4, Título H (factores directos e
+  indirectos) o capacidad admisible del estudio, volcamiento, deslizamiento, asentamiento y Título C. Comprueba, dimensiona y calcula lotes,
+  con memoria PDF, página web y orden `--norma NSR-10`. Los resultados con Eurocódigo y CTE no cambian.
+
 - **Muro en ménsula completo (`foundationcalc.muros`)**: añade a las comprobaciones de terreno la estabilidad global (Bishop,
   DA-3 con γM = 1,80 o 1,50), asiento y giro, y el armado con flexión, cortante, fisuración y anclaje. Memoria PDF y
   página web, que sustituye a la anterior. Si falta un dato, el resultado es INCOMPLETO.

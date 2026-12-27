@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import multiprocessing
 import os
 import re
@@ -17,8 +18,10 @@ from pydantic import ValidationError
 
 from .calculo import comprobar, dimensionar
 from .modelo import Accion, Armado, CombinacionDirecta, Resultado, Zapata
+from .modelo_nsr10 import BARRAS, AccionNSR10, CombinacionNSR10, ZapataNSR10, numero_barra
 
 COLUMNAS = ("pilar", "nombre", "tipo", "categoria", "origen", "grupo", "N", "Mx", "My", "Vx", "Vy")
+COLUMNAS_NSR10 = ("pilar", "nombre", "tipo", "grupo", "direccion", "servicio", "factor_D", "sismo", "N", "Mx", "My", "Vx", "Vy")
 MEDIDAS = ("Lx", "Ly", "h")
 GEOMETRIA = ("pilar_x", "pilar_y", *MEDIDAS, "D", "exc_x", "exc_y")
 ARMADOS = ("armado_x", "armado_y", "armado_sup_x", "armado_sup_y")
@@ -38,9 +41,27 @@ P2;G;G;;;1150;0;0;0;0;;;;;;;;
 P2;Q;Q;residencial;;480;0;0;0;0;;;;;;;;
 """
 
+# Mismas reglas. servicio: viento de B.2.3 entre viento de B.2.4; dirección, solo en sismo.
+PLANTILLA_CSV_NSR10 = """pilar;nombre;tipo;grupo;direccion;servicio;N;Mx;My;Vx;Vy;pilar_x;pilar_y;Lx;Ly;h;D;armado_x;armado_y
+P1;;;;;;;;;;;0,40;0,40;2,20;2,20;0,50;1,50;No. 5 c/175 mm;No. 5 c/175 mm
+P1;D;D;;;;450;0;15;8;0;;;;;;;;
+P1;L;L;;;;200;0;8;4;0;;;;;;;;
+P1;W+x;W;viento;;0,64;0;0;40;18;0;;;;;;;;
+P1;W-x;W;viento;;0,64;0;0;-40;-18;0;;;;;;;;
+P1;Ex;E;;x;;20;0;60;25;0;;;;;;;;
+P1;Ey;E;;y;;20;60;0;0;25;;;;;;;;
+P2;;;;;;;;;;;0,50;0,40;;;;;;
+P2;D;D;;;;700;0;0;0;0;;;;;;;;
+P2;L;L;;;;300;0;0;0;0;;;;;;;;
+P2;Ex;E;;x;;0;0;50;20;0;;;;;;;;
+P2;Ey;E;;y;;0;50;0;0;20;;;;;;;;
+"""
+
 DIAMETROS = (6, 8, 10, 12, 14, 16, 20, 25, 32, 40)
 _ARMADO = re.compile(r"(?:(?P<n>\d+)?\s*[ØøφϕΦ∅⌀])?\s*(?P<phi>\d+)\s*(?:mm)?\s*(?:c\s*/|@)\s*(?P<s>\d+(?:[.,]\d+)?)\s*(?P<u>mm|cm|m)?"
                      r"(?:\s+con patilla)?", re.IGNORECASE)
+# Barras en octavos de pulgada: «12 No. 4 c/190 mm», «#5@20»
+_BARRA = re.compile(r"(?P<n>\d+)?\s*(?:No\.?|N[°º.]|#)\s*(?P<phi>\d+)\s*(?:c\s*/|@)\s*(?P<s>\d+(?:[.,]\d+)?)\s*(?P<u>mm|cm|m)?(?:\s+con gancho)?", re.IGNORECASE)
 
 
 def _numero(texto: Optional[str], donde: str) -> float:
@@ -61,10 +82,16 @@ def leer_armado(texto: str) -> Armado:
     Sin unidad, una separación menor que 50 son centímetros y el resto milímetros: ni 5 cm o menos ni 50 cm o más se arman en una zapata.
     """
     m = _ARMADO.fullmatch(texto.strip())
+    barra = None if m else _BARRA.fullmatch(texto.strip())
+    m = m or barra
     if not m:
-        raise ValueError(f"armado «{texto.strip()}» no reconocido: escríbelo como Ø16 c/200 mm o 7Ø16 c/20 cm, con una sola capa")
+        raise ValueError(f"armado «{texto.strip()}» no reconocido: escríbelo como Ø16 c/200 mm, 7Ø16 c/20 cm o No. 4 c/20 cm, con una sola capa")
     phi, s, u = int(m["phi"]), float(m["s"].replace(",", ".")), (m["u"] or "").lower()
-    if phi not in DIAMETROS:
+    if barra:
+        if phi not in BARRAS:
+            raise ValueError(f"armado «{texto.strip()}»: la barra No. {phi} no está en la tabla ({min(BARRAS)} a {max(BARRAS)})")
+        phi = BARRAS[phi][0]
+    elif phi not in DIAMETROS:
         raise ValueError(f"armado «{texto.strip()}»: Ø{phi} no es un diámetro comercial")
     s *= {"mm": 1, "cm": 10, "m": 1000}[u or ("cm" if s < 50 else "mm")]
     if not 50 <= s <= 500:
@@ -74,7 +101,11 @@ def leer_armado(texto: str) -> Armado:
 
 def texto_armado(a: Optional[Armado]) -> str:
     """Inversa de ``leer_armado``."""
-    return "" if a is None else f"{a.n or ''}Ø{a.diametro:g} c/{a.separacion:g} mm".replace(".", ",")
+    if a is None:
+        return ""
+    if a.diametro not in DIAMETROS and (num := numero_barra(a.diametro)):
+        return f"{a.n or ''} No. {num} c/".lstrip() + f"{a.separacion:g} mm".replace(".", ",")
+    return f"{a.n or ''}Ø{a.diametro:g} c/{a.separacion:g} mm".replace(".", ",")
 
 
 def leer_texto(crudo: bytes) -> str:
@@ -87,11 +118,35 @@ def leer_texto(crudo: bytes) -> str:
         return crudo.decode("cp1252")
 
 
-def leer_csv(texto: str) -> dict[str, dict]:
+def _fila_ec(f: dict, i: int, nombre: str, tipo: str, v: dict):
+    if tipo.lower() in _TIPOS_COMB:
+        return CombinacionDirecta(nombre=nombre, tipo=_TIPOS_COMB[tipo.lower()], **v)
+    if tipo.upper() in ("G", "Q"):
+        return Accion(nombre=nombre, tipo=tipo.upper(), categoria=(f.get("categoria") or "").strip() or None,
+                      origen=(f.get("origen") or "").strip() or None, grupo=(f.get("grupo") or "").strip() or None, **v)
+    raise ValueError(f"tipo «{tipo}» no válido: usa G, Q, ELU, EQU, ELS-car o ELS-cp. El sismo no entra aquí; "
+                     "usa analysis.seismic_footing")
+
+
+def _fila_nsr10(f: dict, i: int, nombre: str, tipo: str, v: dict):
+    dato = {k: (f.get(k) or "").strip() for k in ("grupo", "direccion", "servicio", "factor_D", "sismo")}
+    tipos = {t.lower(): t for t in ("D", "L", "Lr", "Gr", "Le", "W", "E")}
+    if tipo.lower() in ("resistencia", "servicio"):
+        if not dato["factor_D"] or dato["sismo"].lower() not in ("si", "sí", "no"):
+            raise ValueError("una combinación necesita factor_D (el de la carga muerta) y sismo (sí o no)")
+        return CombinacionNSR10(nombre=nombre, tipo=tipo.lower(), factor_D=_numero(dato["factor_D"], "columna factor_D"), sismo=dato["sismo"].lower() != "no", **v)
+    if tipo.lower() in tipos:
+        return AccionNSR10(nombre=nombre, tipo=tipos[tipo.lower()], grupo=dato["grupo"] or None, direccion=dato["direccion"].lower() or None,
+                           servicio=_numero(dato["servicio"], "columna servicio") if dato["servicio"] else None, **v)
+    raise ValueError(f"tipo «{tipo}» no válido con la NSR-10: usa D, L, Lr, Gr (granizo), Le, W, E, resistencia o servicio")
+
+
+def leer_csv(texto: str, norma: str = "EC") -> dict[str, dict]:
     """Agrupa las filas por pilar: {pilar: {"acciones": [...], "combinaciones": [...], "pilar_x": ..., "Lx": ..., "armado_x": ...}}.
 
     Admite «;» con coma decimal (Excel en español), «,» con punto decimal y tabulador. Los datos de la zapata (``OPCIONALES``) van
-    en cualquier fila de su pilar, o en una propia sin acción; si se repiten, tienen que coincidir.
+    en cualquier fila de su pilar, o en una propia sin acción; si se repiten, tienen que coincidir. ``norma``: «EC» o «NSR-10», que
+    cambia las columnas (``COLUMNAS`` o ``COLUMNAS_NSR10``) y los tipos de acción.
     """
     texto = texto.lstrip("\ufeff")
     cab = texto.splitlines()[0] if texto.strip() else ""
@@ -102,7 +157,8 @@ def leer_csv(texto: str) -> dict[str, dict]:
     faltan = [c for c in ("pilar", "nombre", "tipo", "N") if c not in campos]
     if faltan:
         raise ValueError(f"faltan columnas en el CSV: {', '.join(faltan)}")
-    sobran = [c for c in campos if c and c not in COLUMNAS + OPCIONALES]
+    columnas, fila = (COLUMNAS_NSR10, _fila_nsr10) if norma == "NSR-10" else (COLUMNAS, _fila_ec)
+    sobran = [c for c in campos if c and c not in columnas + OPCIONALES]
     if sobran:
         raise ValueError(f"columnas no reconocidas en el CSV: {', '.join(sobran)}")
     out: dict[str, dict] = {}
@@ -123,20 +179,13 @@ def leer_csv(texto: str) -> dict[str, dict]:
                     raise ValueError(f"fila {i}: {err}") from None
                 if p.setdefault(k, nuevo) != nuevo:
                     raise ValueError(f"fila {i}: {k} distinto del dado antes para «{pilar}»")
-        if any((f.get(k) or "").strip() for k in OPCIONALES) and not any((f.get(k) or "").strip() for k in COLUMNAS[1:]):
+        if any((f.get(k) or "").strip() for k in OPCIONALES) and not any((f.get(k) or "").strip() for k in columnas[1:]):
             continue                                        # fila con solo los datos de la zapata
         v = {k: _numero(f.get(k), f"fila {i}, columna {k}") for k in _ESFUERZOS}
         nombre = (f["nombre"] or "").strip() or f"fila {i}"
         try:
-            if tipo.lower() in _TIPOS_COMB:
-                p["combinaciones"].append(CombinacionDirecta(nombre=nombre, tipo=_TIPOS_COMB[tipo.lower()], **v))
-            elif tipo.upper() in ("G", "Q"):
-                p["acciones"].append(Accion(nombre=nombre, tipo=tipo.upper(), categoria=(f.get("categoria") or "").strip() or None,
-                                            origen=(f.get("origen") or "").strip() or None,
-                                            grupo=(f.get("grupo") or "").strip() or None, **v))
-            else:
-                raise ValueError(f"tipo «{tipo}» no válido: usa G, Q, ELU, EQU, ELS-car o ELS-cp. El sismo no entra aquí; "
-                                 "usa analysis.seismic_footing")
+            a = fila(f, i, nombre, tipo, v)
+            p["acciones" if isinstance(a, (Accion, AccionNSR10)) else "combinaciones"].append(a)
         except ValidationError as err:
             raise ValueError(f"fila {i}: {err.errors()[0]['msg']}") from None
         except ValueError as err:
@@ -148,7 +197,9 @@ def leer_csv(texto: str) -> dict[str, dict]:
 
 def pilares_a_csv(pilares: dict[str, dict]) -> str:
     """Inversa de ``leer_csv``: una fila con los datos de cada zapata y otra por acción, con «;» y coma decimal."""
-    cols = [*COLUMNAS, *(k for k in OPCIONALES if any(k in p for p in pilares.values()))]
+    nsr = any(isinstance(a, (AccionNSR10, CombinacionNSR10)) for p in pilares.values() for a in [*p["acciones"], *p["combinaciones"]])
+    columnas = COLUMNAS_NSR10 if nsr else COLUMNAS
+    cols = [*columnas, *(k for k in OPCIONALES if any(k in p for p in pilares.values()))]
     num = lambda v: str(v).replace(".", ",")      # noqa: E731
     s = io.StringIO()
     w = csv.DictWriter(s, cols, restval="", delimiter=";", lineterminator="\n")
@@ -158,7 +209,9 @@ def pilares_a_csv(pilares: dict[str, dict]) -> str:
         if datos:
             w.writerow({"pilar": nombre} | datos)
         for a in [*p["acciones"], *p["combinaciones"]]:
-            w.writerow({"pilar": nombre, "nombre": a.nombre, "tipo": a.tipo} | {k: getattr(a, k, None) or "" for k in ("categoria", "origen", "grupo")}
+            extra = {k: getattr(a, k, None) for k in columnas[3:-5]}
+            w.writerow({"pilar": nombre, "nombre": a.nombre, "tipo": a.tipo}
+                       | {k: "" if x is None else "sí" if x is True else "no" if x is False else x if isinstance(x, str) else num(x) for k, x in extra.items()}
                        | {k: num(getattr(a, k)) for k in _ESFUERZOS})
     return "\ufeff" + s.getvalue()
 
@@ -172,7 +225,7 @@ class FilaLote:
     notas: list[str] = field(default_factory=list)
 
 
-def _preparar(base: Zapata, pilar: str, datos: dict, dimensiona: Optional[bool]) -> tuple[Zapata, bool, list[str]]:
+def _preparar(base: Zapata | ZapataNSR10, pilar: str, datos: dict, dimensiona: Optional[bool]) -> tuple[Zapata, bool, list[str]]:
     """(zapata, se dimensiona, notas) de un pilar del lote."""
     dadas = [k for k in MEDIDAS if k in datos]
     if dadas and len(dadas) < len(MEDIDAS):
@@ -181,12 +234,12 @@ def _preparar(base: Zapata, pilar: str, datos: dict, dimensiona: Optional[bool])
     campos = base.model_dump(exclude={"acciones", "combinaciones", "nombre"}) | datos | {"nombre": pilar}
     if dim:                             # solo cuenta la proporción
         campos["Lx"], campos["Ly"] = max(campos["Lx"], campos["pilar_x"] + 0.1), max(campos["Ly"], campos["pilar_y"] + 0.1)
-    z = Zapata.model_validate({k: [x.model_dump() for x in v] if k in ("acciones", "combinaciones") else v.model_dump() if isinstance(v, Armado) else v
+    z = type(base).model_validate({k: [x.model_dump() for x in v] if k in ("acciones", "combinaciones") else v.model_dump() if isinstance(v, Armado) else v
                                for k, v in campos.items()})
     return z, dim, [] if dim or dadas else ["medidas del proyecto, no de la tabla"]
 
 
-def _calcular(z: Zapata, dim: bool, opciones: dict) -> tuple[Optional[Resultado], str]:
+def _calcular(z: Zapata | ZapataNSR10, dim: bool, opciones: dict) -> tuple[Optional[Resultado], str]:
     try:
         return (dimensionar(z, **opciones) if dim else comprobar(z)), ""
     except ValueError as err:
@@ -212,7 +265,7 @@ def procesos_disponibles() -> int:
     return max(1, min(os.cpu_count() or 1, 8))
 
 
-def calcular_lote(base: Zapata, tabla: Union[str, dict[str, dict]], dimensiona: Optional[bool] = None, procesos: int = 1,
+def calcular_lote(base: Zapata | ZapataNSR10, tabla: Union[str, dict[str, dict]], dimensiona: Optional[bool] = None, procesos: int = 1,
                   progreso: Optional[Callable[[int, int], None]] = None, **opciones) -> list[FilaLote]:
     """Calcula cada pilar de ``tabla`` (texto CSV o lo que devuelve ``leer_csv``). Lo que la tabla no da sale de ``base``.
 
@@ -220,11 +273,11 @@ def calcular_lote(base: Zapata, tabla: Union[str, dict[str, dict]], dimensiona: 
     todas, con las medidas de ``base`` si faltan. ``procesos`` > 1 reparte el cálculo a partir de 8 zapatas. ``progreso`` recibe
     (hechas, total). Un pilar con error no detiene a los demás: queda en la lista con su motivo.
     """
-    if base.sismo:
+    if isinstance(base, Zapata) and base.sismo:
         raise ValueError("el lote no admite sismo: sus esfuerzos son de un solo pilar y se repetirían en todos. Quítalo del proyecto y comprueba "
                          "aparte cada zapata con sismo")
     filas, tareas, destino = [], [], []
-    for pilar, datos in (leer_csv(tabla) if isinstance(tabla, str) else tabla).items():
+    for pilar, datos in (leer_csv(tabla, getattr(base, "norma", "EC")) if isinstance(tabla, str) else tabla).items():
         try:
             z, dim, notas = _preparar(base, pilar, datos, dimensiona)
         except ValueError as err:
@@ -305,9 +358,18 @@ def tabla_a_csv(tabla: list[dict]) -> str:
     return "\ufeff" + s.getvalue()
 
 
-def cargar(ruta: Union[str, Path]) -> Zapata:
-    return Zapata.model_validate_json(Path(ruta).read_text(encoding="utf-8"))
+def leer_proyecto(texto: Union[str, bytes]) -> Zapata | ZapataNSR10:
+    """Zapata de un JSON. Con ``"norma": "NSR-10"`` se lee con esos datos; sin ``norma``, Eurocódigo y CTE."""
+    try:
+        norma = json.loads(texto).get("norma")
+    except (ValueError, AttributeError):
+        norma = None                                        # el error, con su sitio, lo da el modelo
+    return (Zapata if norma is None else ZapataNSR10).model_validate_json(texto)
 
 
-def guardar(z: Zapata, ruta: Union[str, Path]) -> None:
+def cargar(ruta: Union[str, Path]) -> Zapata | ZapataNSR10:
+    return leer_proyecto(Path(ruta).read_text(encoding="utf-8"))
+
+
+def guardar(z: Zapata | ZapataNSR10, ruta: Union[str, Path]) -> None:
     Path(ruta).write_text(z.model_dump_json(indent=2, exclude_none=True), encoding="utf-8")
