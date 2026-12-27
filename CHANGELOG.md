@@ -45,6 +45,8 @@
 - `zapatas`, `losas` y `muros`: el hundimiento se comprueba también con el CTE DB SE-C (Anejo F.1.1, γR = 3 con acciones características), y los `muros`,
   además, a vuelco y deslizamiento. Antes podían dar CUMPLE sin cumplir el CTE. `q_Rk` se comprueba también dividida por 3. **Cambia resultados**.
 - `muros`: con cohesión en el relleno, el criterio del CTE ya no puede dar CUMPLE, porque 6.2.5 pide un coeficiente de empuje no inferior a 1. **Cambia resultados**.
+- `muros`: nuevo dato `tipo_relleno` («granular» o «fino»). Un limo o una arcilla con c' = 0 podía dar CUMPLE con el CTE; ahora, sin un relleno
+  declarado granular, no puede. Los archivos guardados se abren igual, pero dan INCOMPLETO hasta que se indica el tipo. **Cambia resultados**.
 - `CoeficientesMuro.espana("otras")` queda solo con EN 1997-1, como en `zapatas`.
 - `zapatas` y `losas`: el vuelco y el deslizamiento se comprueban también con el CTE DB SE-C, Tabla 2.1. Antes, una zapata podía dar CUMPLE a vuelco
   sin cumplir el CTE, y no se avisaba. Se elige en `coeficientes.criterio_equilibrio`. **Cambia resultados**.

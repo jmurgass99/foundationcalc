@@ -104,6 +104,7 @@ def _muro(r: ResultadoMuro) -> list:
                     [[nombre, esp, n(e.gamma, 1), n(e.gamma_sat, 1), n(e.phi, 1), n(e.phi_cv, 1), n(e.c, 1), n(e.cu, 1), n(e.E, 1)]
                      for nombre, esp, e in [(f"Relleno: {m.relleno.nombre}", "-", m.relleno)]
                      + [(e.nombre, n(e.espesor), e) for e in m.estratos]], [34, 20, 20, 16, 16, 16, 18, 18, 18]))
+    s.append(_p("Suelo del relleno: " + {"granular": "granular (gravas y arenas).", "fino": "limo o arcilla.", None: "sin declarar."}[m.tipo_relleno]))
     s += [_p("Comprobaciones, por metro de muro", _H2), _tabla_comprobaciones(r.comprobaciones)]
     s.append(KeepTogether([_p("Armado", _H2), _tabla(
         ["Posición", "Armado", "As (cm²/m)", "As necesaria (cm²/m)", "Notas"],

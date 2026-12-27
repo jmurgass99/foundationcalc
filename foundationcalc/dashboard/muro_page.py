@@ -80,6 +80,12 @@ def _datos(b: Muro, v: int) -> dict:
     if filas:
         d["relleno"], d["estratos"] = filas[0], filas[1:]
 
+    tipos = {"granular": "Granular: gravas y arenas", "fino": "Limo o arcilla, aunque c' = 0"}
+    d["tipo_relleno"] = st.selectbox("Suelo del relleno", list(tipos), None if b.tipo_relleno is None else list(tipos).index(b.tipo_relleno),
+                                     format_func=tipos.get, key=f"muro_tipo{v}", placeholder="Elige el suelo del relleno",
+                                     help="Con limos o arcillas el CTE pide un coeficiente de empuje no inferior a 1, que no se calcula. "
+                                          "Sin este dato, las comprobaciones del CTE no pueden dar CUMPLE")
+
     d["sismo"] = _sismo(b.sismo, v)
 
     with st.expander("Materiales, límites y coeficientes parciales"):
