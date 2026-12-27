@@ -10,7 +10,7 @@
 
 - **NSR-10 (Colombia) en `zapatas`**, seleccionable con `ZapataNSR10`: combinaciones B.2.3 y B.2.4, Título H (factores directos e
   indirectos) o capacidad admisible del estudio, volcamiento, deslizamiento, asentamiento y Título C. Comprueba, dimensiona y calcula lotes,
-  con memoria PDF, página web y orden `--norma NSR-10`. Los resultados con Eurocódigo y CTE no cambian.
+  con memoria PDF, página web y orden `--norma NSR-10`.
 
 - **Muro en ménsula completo (`foundationcalc.muros`)**: añade a las comprobaciones de terreno la estabilidad global (Bishop,
   DA-3 con γM = 1,80 o 1,50), asiento y giro, y el armado con flexión, cortante, fisuración y anclaje. Memoria PDF y
@@ -44,6 +44,8 @@
 
 ### Corregido
 
+- `zapatas`: el canto útil de las barras según Y descuenta el diámetro real de las de X, en las que apoyan; antes suponía el suyo propio. Con barras
+  más gruesas en X quedaba del lado inseguro. **Cambia resultados** si los diámetros son distintos en cada dirección.
 - Lotes de `zapatas`: un proyecto con sismo repetía en todos los pilares los esfuerzos sísmicos de uno; ahora se rechaza. Con `--solo-comprobar`,
   una zapata menor que su pilar se agrandaba sin avisar; ahora da error. Se leen también los CSV que Excel guarda sin UTF-8.
 - `zapatas`, `losas` y `muros`: el hundimiento se comprueba también con el CTE DB SE-C (Anejo F.1.1, γR = 3 con acciones características), y los `muros`,

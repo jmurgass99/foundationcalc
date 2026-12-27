@@ -289,3 +289,10 @@ def test_pagina_web_nsr10():
     next(u for u in at.get("file_uploader") if u.label == "CSV de zapatas").upload("obra.csv", PLANTILLA_CSV_NSR10.encode("cp1252"), "text/csv").run()
     next(b for b in at.button if b.label == "Calcular el cuadro").click().run()
     assert not at.exception and not at.error
+
+
+def test_segunda_capa_tambien_con_eurocodigo():
+    z = _ejemplo()
+    d = {a.direccion: a.d for a in comprobar(z.model_copy(update=dict(armado_x=Armado(diametro=25, separacion=150), armado_y=Armado(diametro=12, separacion=100)))).armados
+         if a.cara == "inferior"}
+    assert d["X"] - d["Y"] == pytest.approx((25 / 2 + 12 / 2) / 1000)

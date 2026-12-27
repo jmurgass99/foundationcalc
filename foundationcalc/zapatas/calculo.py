@@ -639,6 +639,7 @@ class _Eje:
         self.M = self.M_neg = self.M_cp = 0.0
         self.M_s, self.M_ancl = {1: 0.0, -1: 0.0}, {1: 0.0, -1: 0.0}
         self.comb = self.comb_neg = self.comb_cp = ""
+        self.exterior: dict[bool, Optional[float]] = {False: None, True: None}      # solo en Y: barra de la capa exterior, abajo y arriba (superior)
 
     def flexion(self, b: _Base, plano: pr.Plano, w: float):
         for s in (1, -1):
@@ -665,9 +666,10 @@ class _Eje:
         return [(s, s * self.exc + self.c / 2 + d) for s in (1, -1)]
 
     # -- armado ------------------------------------------------------------
-    def d(self, phi: float) -> float:
-        """Canto útil: las barras paralelas a X van en la capa inferior."""
-        return self.z.h - (self.z.recubrimiento + phi * (0.5 if self.eje == "x" else 1.5)) / 1000
+    def d(self, phi: float, superior: bool = False) -> float:
+        """Canto útil: las barras paralelas a X van en la capa exterior, y las de Y apoyan en ellas."""
+        otra = 0.0 if self.eje == "x" else self.exterior[superior] or phi
+        return self.z.h - (self.z.recubrimiento + otra + phi / 2) / 1000
 
     def fyd(self) -> float:
         return self.z.fyk / self.z.coeficientes.gamma_s
@@ -754,7 +756,7 @@ class _Eje:
         if self.M_neg <= fctd_pl * 1e3 * self.ancho * self.z.h ** 2 / 6 and not siempre:
             return None
         for phi in DIAMETROS:
-            d = self.d(phi)
+            d = self.d(phi, True)
             nec = max(self.as_flexion(self.M_neg, d), self.as_min(d))
             for s in SEPARACIONES:
                 n, As = self.barras(Armado(diametro=phi, separacion=s))
@@ -767,7 +769,7 @@ class _Eje:
 
     def superior_puesta(self, a: Armado) -> ArmadoCalculado:
         n, As = self.barras(a)
-        d = self.d(a.diametro)
+        d = self.d(a.diametro, True)
         return ArmadoCalculado(direccion=self.eje.upper(), cara="superior", diametro=a.diametro, separacion=a.separacion, n_barras=n, As=As,
                                As_nec=self.as_flexion(self.M_neg, d) if self.M_neg > 0 else 0.0, d=d)
 
@@ -817,6 +819,7 @@ def _hormigon(z: Zapata, elu: list[_Base], cp: list[_Base]) -> tuple[list[Compro
             eje.flexion_cp(*t)
         a = (z.armado_x if k == "x" else z.armado_y) or eje.elegir()
         puestos.append(a)
+        ejes[1].exterior[False] = puestos[0].diametro
         n, As = eje.barras(a)
         d = eje.d(a.diametro)
         nec, minimo = eje.as_flexion(eje.M, d), eje.as_min(d)
@@ -863,6 +866,8 @@ def _hormigon(z: Zapata, elu: list[_Base], cp: list[_Base]) -> tuple[list[Compro
             comp.append(_comp(f"cortante_sup_{k}", f"Cortante del vuelo despegado según {E}", "EN 1992-1-1 §6.2.2",
                               [(Vn / VRn, Vn, VRn, eje.comb_neg, "hacia abajo, a un canto útil de la cara del pilar")], "kN"))
         if sup:
+            if k == "x":
+                ejes[1].exterior[True] = sup.diametro
             armados.append(sup)
             superior[k] = sup
             MRn = eje.m_rd(sup.As, sup.d)
