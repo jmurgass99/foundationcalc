@@ -35,12 +35,26 @@ pip install "foundationcalc[dashboard] @ git+https://github.com/jmurgass99/found
 foundationcalc-dashboard
 ```
 
-Sin navegador, con todos los pilares en un CSV (separado por «;», con coma decimal):
+La pestaña «Cuadro de zapatas» calcula una obra entera con una sola tabla, que se puede corregir en la propia página.
+
+Sin navegador, con esa misma tabla en un CSV (separado por «;», con coma decimal):
 
 ```bash
 foundationcalc-zapatas proyecto.json --csv pilares.csv --plantilla   # crea los dos ficheros de ejemplo
 foundationcalc-zapatas proyecto.json --csv pilares.csv --pdf memoria.pdf --salida zapatas.csv
 ```
+
+El JSON lleva lo común (terreno, materiales, coeficientes) y la tabla, lo de cada pilar:
+
+| Columnas | Contenido |
+| --- | --- |
+| `pilar`, `nombre`, `tipo`, `N` | Obligatorias. Una fila por acción; `tipo` es G, Q, ELU, EQU, ELS-car o ELS-cp |
+| `categoria`, `origen`, `grupo`, `Mx`, `My`, `Vx`, `Vy` | Resto de la acción |
+| `pilar_x`, `pilar_y`, `Lx`, `Ly`, `h`, `D`, `exc_x`, `exc_y` | Medidas en m. En una fila propia del pilar, sin acción, o en cualquiera de las suyas |
+| `armado_x`, `armado_y`, `armado_sup_x`, `armado_sup_y` | `Ø16 c/200 mm`, `Ø16c/20` o `7Ø16 c/25 cm`. Sin unidad, menos de 50 son centímetros |
+
+Las zapatas que traen `Lx`, `Ly` y `h` se comprueban tal cual; las demás se dimensionan. `--dimensionar` y `--solo-comprobar` lo
+cambian para todas. Lo que la tabla deja vacío sale del JSON; si tampoco está ahí el armado, lo propone el programa y el cuadro lo dice.
 
 El resultado es CUMPLE, NO CUMPLE o INCOMPLETO. Es INCOMPLETO cuando falta un dato (por ejemplo, el módulo E para el
 asiento): esa comprobación no se da por buena. Supone pilar centrado y situación persistente; el resto de hipótesis va al

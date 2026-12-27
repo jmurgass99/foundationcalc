@@ -5,7 +5,7 @@ from __future__ import annotations
 import io
 import re
 from datetime import date
-from typing import Iterable, Union
+from typing import Iterable, Optional, Union
 from xml.sax.saxutils import escape
 
 from reportlab.graphics.shapes import Drawing, Line, PolyLine, Rect, String
@@ -231,14 +231,32 @@ HIPOTESIS = (
 )
 
 
-def memoria_pdf(resultados: Union[Resultado, Iterable[Resultado]], proyecto: str = "", autor: str = "") -> bytes:
-    """Devuelve el PDF. Acepta una zapata o una lista."""
+def _resumen(tabla: list[dict]) -> list:
+    """Cuadro de un lote (``entrada.tabla_lote``), también con las zapatas que no se han podido calcular."""
+    estados = [f["Estado"] for f in tabla]
+    cuenta = ", ".join(f"{estados.count(e)} {e}" for e in ("CUMPLE", "NO CUMPLE", "INCOMPLETO", "ERROR") if e in estados)
+    filas = []
+    for f in tabla:
+        color = COLOR.get(f["Estado"], COLOR["NO CUMPLE"]).hexval()[2:]
+        malo = f["Estado"] == "ERROR"
+        filas.append([f["Pilar"], Paragraph(f'<font color="#{color}"><b>{f["Estado"]}</b></font>', _C), *(["-"] * 4 if malo else [
+            f"{n(f['Lx (m)'])} × {n(f['Ly (m)'])} × {n(f['h (m)'])}, {f['Cálculo']}",
+            f"X: {f['Armado X'] or '-'}; Y: {f['Armado Y'] or '-'}", n(f["Aprov. máx."]), f["Crítica"]]),
+            ("Sin página propia en esta memoria: " if malo else "") + f["Observaciones"]])
+    m3 = sum(f.get("Hormigón (m³)", 0) for f in tabla)
+    return [_p("Cuadro de zapatas", _H1), _p(f"{len(tabla)} zapatas: {cuenta}. Hormigón: {n(m3, 1)} m³."), Spacer(1, 4),
+            _tabla(["Pilar", "Estado", "Lx × Ly × h (m)", "Armado inferior", "Aprov.", "Crítica", "Observaciones"], filas, [16, 22, 25, 32, 13, 24, 42])]
+
+
+def memoria_pdf(resultados: Union[Resultado, Iterable[Resultado]], proyecto: str = "", autor: str = "",
+                resumen: Optional[list[dict]] = None) -> bytes:
+    """Devuelve el PDF. Acepta una zapata o una lista. ``resumen``: el cuadro de ``tabla_lote``, que va delante."""
     rs = [resultados] if isinstance(resultados, Resultado) else list(resultados)
-    if not rs:
+    if not rs and not resumen:
         raise ValueError("no hay zapatas que incluir en la memoria")
-    s: list = []
-    for i, r in enumerate(rs):
-        if i:
+    s: list = _resumen(resumen) if resumen else []
+    for r in rs:
+        if s:
             s.append(PageBreak())
         s += _zapata(r)
     s.append(KeepTogether([_p("Hipótesis y límites", _H2), *[_p("• " + t) for t in HIPOTESIS]]))
