@@ -53,11 +53,12 @@ class Coeficientes(_Base):
                                                           "(1,80 edificación; 1,50 otras)")
     gamma_Q_global: float = Field(1.30, ge=1, description="AN/UNE-EN 1997-1 Tabla A.3b")
     criterio_equilibrio: Literal["envolvente", "ec7", "cte"] = Field(
-        "envolvente", description="Vuelco y deslizamiento: EN 1997-1 con el Anejo español (ec7), CTE DB SE-C Tabla 2.1 (cte) o los dos "
-                                  "(envolvente). En zapatas y losas; el CTE es obligatorio en edificación en España")
+        "envolvente", description="Vuelco, deslizamiento y hundimiento: EN 1997-1 con el Anejo español (ec7), CTE DB SE-C (cte) o los dos "
+                                  "(envolvente). En zapatas, losas y muros; el CTE es obligatorio en edificación en España")
     cte_E_dst: float = Field(1.80, ge=1, description="Vuelco, efecto desestabilizador, CTE DB SE-C Tabla 2.1")
     cte_E_stb: float = Field(0.90, gt=0, le=1, description="Vuelco, efecto estabilizador, CTE DB SE-C Tabla 2.1")
     cte_R_desliz: float = Field(1.50, ge=1, description="γR en deslizamiento, CTE DB SE-C Tabla 2.1")
+    cte_Rv: float = Field(3.00, ge=1, description="γR en hundimiento, con acciones características, CTE DB SE-C Tabla 2.1")
     gamma_c: float = Field(1.50, ge=1)
     gamma_s: float = Field(1.15, ge=1)
     alpha_cc: float = Field(1.00, gt=0, le=1)
@@ -222,7 +223,7 @@ class Zapata(_Base):
     talud_frontal: Optional[TaludFrontal] = Field(None, description="Terreno descendente junto a la cimentación; vacío = horizontal")
     q_Rk: Optional[float] = Field(
         None, gt=0, description="Resistencia CARACTERÍSTICA al hundimiento del estudio geotécnico (kPa), sin coeficientes; "
-                                "se divide por γR;v y se compara en ELU. No es la tensión admisible")
+                                "se divide por γR;v en ELU y por 3 con acciones características (CTE). No es la tensión admisible")
     acciones: list[Accion] = Field(default_factory=list)
     combinaciones: list[CombinacionDirecta] = Field(default_factory=list)
     hormigonada_in_situ: bool = Field(True, description="True: δ = φ'cv, o 3/4 φ' si no se conoce. False (prefabricada lisa): 2/3 de eso")

@@ -24,10 +24,12 @@ class CoeficientesMuro(Coeficientes):
                                 "(1,80 edificación; 1,50 obras viarias; 1,40 marítimas)")
     gamma_Q_global: float = Field(1.30, ge=1, description="AN/UNE-EN 1997-1 Tabla A.3b")
 
+    cte_E_pasivo: float = Field(0.60, gt=0, le=0.60, description="Parte del empuje pasivo que se cuenta, como máximo, CTE DB SE-C 6.2.5")
+
     @classmethod
     def espana(cls, uso: Literal["edificacion", "otras"] = "edificacion") -> "CoeficientesMuro":
-        """``otras`` = obras viarias: γR;v = 1,85 y γM = 1,50 en estabilidad global."""
-        return cls() if uso == "edificacion" else cls(gamma_Rv=1.85, gamma_M_global=1.50)
+        """``otras`` = obras viarias: γR;v = 1,85, γM = 1,50 en estabilidad global y sin el CTE, que es de edificación."""
+        return cls() if uso == "edificacion" else cls(gamma_Rv=1.85, gamma_M_global=1.50, criterio_equilibrio="ec7")
 
 
 class SismoMuro(_Base):
@@ -68,7 +70,7 @@ class Muro(_Base):
     talud_frontal: Optional[TaludFrontal] = Field(None, description="Terreno descendente junto a la cimentación; vacío = horizontal")
     q_Rk: Optional[float] = Field(
         None, gt=0, description="Resistencia CARACTERÍSTICA al hundimiento del estudio geotécnico (kPa), sin coeficientes; "
-                                "se divide por γR;v y se compara en ELU. No es la tensión admisible")
+                                "se divide por γR;v en ELU y por 3 con acciones características (CTE). No es la tensión admisible")
     agua_trasdos: float = Field(0.0, ge=0, description="Nivel sobre el plano de apoyo; 0 = trasdós drenado")
     agua_delante: float = Field(0.0, ge=0)
     freatico_bajo_base: Optional[float] = Field(
@@ -108,8 +110,6 @@ class Muro(_Base):
 
     @model_validator(mode="after")
     def _coherencia(self):
-        if self.coeficientes.criterio_equilibrio == "cte":
-            raise ValueError("los muros aún no se comprueban con los coeficientes del CTE DB SE-C")
         if any(a and a.n for a in (self.armado_alzado, self.armado_superior, self.armado_inferior)):
             raise ValueError("en muros el armado se da por diámetro y separación, sin número de barras")
         if self.e_coronacion > self.e_base:

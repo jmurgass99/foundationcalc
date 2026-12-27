@@ -11,7 +11,6 @@ from foundationcalc.losas import Losa
 from foundationcalc.losas.calculo import _partes, como_zapata
 from foundationcalc.losas.ejemplo import EJEMPLO
 from foundationcalc.losas.modelo import Apoyo, CargaApoyo, Hipotesis
-from foundationcalc.muros import CoeficientesMuro, Muro
 from foundationcalc.zapatas import (
     Accion, Armado, Coeficientes, CombinacionDirecta, Estado, Estrato, Zapata, comprobar, dimensionar, memoria_pdf,
 )
@@ -86,12 +85,6 @@ def test_combinaciones_ya_sumadas_no_dan_por_bueno_el_vuelco_cte():
         return comprobar(zapata(acciones=[], combinaciones=cs))
     assert con(50)["vuelco_cte"].estado is Estado.NO_COMPROBADO
     assert con(300)["vuelco_cte"].estado is Estado.NO_CUMPLE
-
-
-def test_muros_rechazan_el_criterio_que_no_aplican():
-    with pytest.raises(ValidationError, match="CTE"):
-        Muro(H=3, e_coronacion=.3, e_base=.3, puntera=.5, talon=1.5, canto=.4, relleno=SUELO, estratos=[SUELO],
-             coeficientes=CoeficientesMuro(criterio_equilibrio="cte"))
 
 
 # ---------------------------------------------------------------- presiones

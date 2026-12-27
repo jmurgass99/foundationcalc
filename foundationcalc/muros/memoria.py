@@ -11,7 +11,7 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.platypus import KeepTogether, PageBreak, Spacer
 
-from ..zapatas.memoria import _H1, _H2, COLOR, _montar, _p, _tabla, _tabla_comprobaciones, n, ORIGEN_TALUD
+from ..zapatas.memoria import _H1, _H2, COLOR, _montar, _p, _tabla, _tabla_comprobaciones, n, ORIGEN_TALUD, criterio_equilibrio
 from .modelo import ResultadoMuro
 from .terreno import Seccion
 
@@ -59,7 +59,8 @@ HIPOTESIS = (
     "Exige que el muro pueda moverse: no vale para muros arriostrados o de sótano.",
     "Sobrecarga uniforme, actuando solo detrás del talón o también encima; se toma el caso peor de cada comprobación.",
     "La cohesión del relleno descuenta empuje con grieta de tracción seca, y la presión no baja de 0,25·σ'v (CTE DB SE-C 6.2.5).",
-    "Hundimiento por EN 1997-1 Anexo D, sin factores de profundidad, con cada estrato de la zona de influencia por separado.",
+    "Hundimiento por EN 1997-1 Anexo D y, si se pide, por el CTE DB SE-C Anejo F.1.1, sin factores de profundidad, con cada estrato de la zona de influencia por separado.",
+    "Con el CTE, el vuelco se toma respecto al borde de la puntera, sin contar el empuje pasivo ni la sobrecarga sobre el talón.",
     "Estabilidad global con círculos (Bishop simplificado) que pasan bajo toda la zapata y, con talud delante, también por el talud solo. No se buscan superficies planas "
     "ni quebradas por capas débiles.",
     "Asiento elástico con las tensiones de Boussinesq, incluido el relleno nuevo hasta cuatro alturas detrás; sin consolidación.",
@@ -84,7 +85,8 @@ def _muro(r: ResultadoMuro) -> list:
         f"y {n(m.recubrimiento_zapata, 0)} mm en zapata.",
         f"{m.enfoque}: γG = {n(g.gamma_G)}/{n(g.gamma_G_fav)} (terreno, AN/UNE-EN 1997-1) y {n(g.gamma_G_fav_hormigon)} (hormigón, {'CTE DB SE Tabla 4.1' if g.gamma_G_fav_hormigon == 0.8 else 'valor elegido'}); γQ = {n(g.gamma_Q)}; γR;v = {n(g.gamma_Rv)}; γR;h = {n(g.gamma_Rh)}; "
         f"γR;e = {n(g.gamma_Re)}; γc = {n(g.gamma_c)}; γs = {n(g.gamma_s)}. EQU: {n(g.equ_G_dst)}/{n(g.equ_G_stb)}/{n(g.equ_Q_dst)}. "
-        f"Estabilidad global (DA-3): γM = {n(g.gamma_M_global)}; γQ = {n(g.gamma_Q_global)}.")]
+        f"Estabilidad global (DA-3): γM = {n(g.gamma_M_global)}; γQ = {n(g.gamma_Q_global)}.",
+        criterio_equilibrio(g) + (f" Del empuje pasivo, en el CTE cuenta {n(g.cte_E_pasivo)}." if m.pasivo and g.criterio_equilibrio != "ec7" else ""))]
     if m.sismo:
         q = m.sismo
         s.append(_p(f"Sismo: ag/g = {n(q.ag, 3)}, S = {n(q.S)}, r = {n(q.r)}, kh = {n(q.kh, 3)}, kv = ±{n(q.kv_kh * q.kh, 3)}; γφ' = {n(q.gamma_phi)}, γcu = {n(q.gamma_cu)}, "

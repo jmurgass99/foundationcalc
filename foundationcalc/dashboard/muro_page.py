@@ -67,7 +67,7 @@ def _datos(b: Muro, v: int) -> dict:
 
     d["talud_frontal"] = talud_frontal(st, suelto, b.talud_frontal, f"muro{v}", True)
     num(st, "Resistencia característica al hundimiento q_Rk (kPa)", "q_Rk", 10.0,
-        help="Del estudio geotécnico, sin coeficientes: se divide por γR;v y se compara en ELU. No es la tensión admisible")
+        help="Del estudio geotécnico, sin coeficientes: se divide por γR;v en ELU y por 3 con acciones características (CTE). No es la tensión admisible")
 
     st.markdown("**Terreno** (kN/m³, grados, kPa; E en MPa). La primera fila es el relleno del trasdós; las demás, los "
                 "estratos desde el plano de apoyo hacia abajo. Lo que dejes vacío no se comprueba.")
@@ -100,11 +100,16 @@ def _datos(b: Muro, v: int) -> dict:
         etiquetas = {"gamma_G": "γG", "gamma_G_fav": "γG favorable, terreno", "gamma_G_fav_hormigon": "γG favorable, hormigón", "gamma_Q": "γQ", "gamma_Rv": "γR;v hundimiento",
                      "gamma_Rh": "γR;h deslizamiento", "gamma_Re": "γR;e pasivo", "gamma_M_global": "γM estabilidad global",
                      "gamma_Q_global": "γQ estabilidad global", "equ_G_dst": "EQU γG,dst", "equ_G_stb": "EQU γG,stb",
-                     "equ_Q_dst": "EQU γQ,dst", "gamma_c": "γc", "gamma_s": "γs", "alpha_cc": "αcc"}
+                     "equ_Q_dst": "EQU γQ,dst", "cte_E_dst": "CTE vuelco, γE dst", "cte_E_stb": "CTE vuelco, γE stb",
+                     "cte_R_desliz": "CTE γR deslizamiento", "cte_Rv": "CTE γR hundimiento", "cte_E_pasivo": "CTE parte del pasivo", "gamma_c": "γc", "gamma_s": "γs", "alpha_cc": "αcc"}
         g = b.coeficientes.model_dump()
         c = st.columns(4)
-        d["coeficientes"] = {k: c[i % 4].number_input(t, value=float(g[k]), step=0.05, key=f"muro_{k}{v}")
+        d["coeficientes"] = g | {k: c[i % 4].number_input(t, value=float(g[k]), step=0.05, key=f"muro_{k}{v}")
                              for i, (k, t) in enumerate(etiquetas.items())}
+        d["coeficientes"]["criterio_equilibrio"] = st.selectbox(
+            "Norma en vuelco, deslizamiento y hundimiento", ["envolvente", "ec7", "cte"], ["envolvente", "ec7", "cte"].index(g["criterio_equilibrio"]), key=f"muro_crit{v}",
+            format_func={"envolvente": "Eurocódigo 7 y CTE: tienen que cumplir los dos", "ec7": "Solo Eurocódigo 7 (Anejo español)", "cte": "Solo CTE DB SE-C"}.get,
+            help="En edificación en España el CTE es obligatorio. Vuelco 1,8/0,9, deslizamiento 1,5 y hundimiento 3, con acciones características")
         o = CoeficientesMuro.espana("otras")
         st.caption("Por defecto, Anejo Nacional español para edificación. En obras viarias, "
                    f"γR;v = {o.gamma_Rv:g} y γM = {o.gamma_M_global:g} en estabilidad global.")
@@ -124,7 +129,7 @@ def _mostrar(r: ResultadoMuro) -> None:
 
 def pagina() -> None:
     st.header("Muro en ménsula")
-    st.caption("EN 1997-1 (DA-2; estabilidad global con DA-3) y EN 1992-1-1, con Anejo Nacional español. Por metro de muro.")
+    st.caption("EN 1997-1 (DA-2; estabilidad global con DA-3) y EN 1992-1-1, con Anejo Nacional español, y CTE DB SE-C. Por metro de muro.")
     v = st.session_state.setdefault("muro_v", 0)
     f = st.file_uploader("Abrir un muro guardado (JSON)", type="json", key="muro_abrir")
     if f is not None and st.session_state.get("muro_fichero") != f.file_id:

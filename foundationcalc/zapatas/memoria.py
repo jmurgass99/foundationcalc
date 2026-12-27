@@ -102,6 +102,31 @@ def _croquis(r: Resultado) -> Drawing:
 
 
 def _desarrollo(z: Zapata) -> list:
+    c = z.coeficientes.criterio_equilibrio
+    return (_desarrollo_ec7(z) if c != "cte" else []) + (_desarrollo_cte(z) if c != "ec7" else [])
+
+
+def _desarrollo_cte(z: Zapata) -> list:
+    h = hundimiento_critico(z, cte=True)
+    if h is None or h["B"] <= 0:
+        return []
+    gR, t = z.coeficientes.cte_Rv, z.talud_frontal
+    lineas = [f"Combinación: {h['comb']}, acciones características. Terreno: {h['estrato']}, {'con drenaje' if h['drenado'] else 'sin drenaje'}.",
+              f"V = {n(h['V'], 1)} kN; H = {n(h['H'], 1)} kN; B* = {n(h['B'])} m; L* = {n(h['L'])} m; qb = V/(B*·L*) = {n(h['qb'], 1)} kPa"]
+    if h["drenado"]:
+        lineas += [f"q0' = {n(h['q'], 1)} kPa; γ' = {n(h['g_ef'], 2)} kN/m³; Nq = {n(h['Nq'])}; Nc = {n(h['Nc'])}; Nγ = 1,5·(Nq - 1)·tan φ' = {n(h['Ng'])}",
+                   f"sq = {n(h['sq'], 3)}; sc = {n(h['sc'], 3)}; sγ = {n(h['sg'], 3)}; iq = {n(h['iq'], 3)}; ic = {n(h['ic'], 3)}; iγ = {n(h['ig'], 3)}"
+                   + (f"; tq = {n(h['tq'], 3)}; tc = {n(h['tc'], 3)}; tγ = {n(h['tg'], 3)}" if t else ""),
+                   f"qh = c'·Nc·sc·ic·tc + q0'·Nq·sq·iq·tq + 0,5·B*·γ'·Nγ·sγ·iγ·tγ = {n(h['qh'], 1)} kPa",
+                   f"qh/γR = {n(h['qh'], 1)}/{n(gR)} = {n(h['qd'], 1)} kPa; aprovechamiento qb/(qh/γR) = {n(h['u'])}"]
+    else:
+        lineas += [f"q0 = {n(h['q'], 1)} kPa; sc = {n(h['sc'], 3)}; ic = {n(h['ic'], 3)}" + (f"; se restan {n(h['rt'], 1)} kPa por el talud" if t else ""),
+                   f"qh = 5,14·cu·sc·ic + q0 = {n(h['qh'], 1)} kPa",
+                   f"γR solo en la cohesión (F.1.1.2): {n(h['rc'], 1)}/{n(gR)} + {n(h['rq'], 1)} = {n(h['qd'], 1)} kPa; aprovechamiento = {n(h['u'])}"]
+    return [_p("Desarrollo del hundimiento con el CTE DB SE-C (combinación crítica)", _H2)] + [_p(x) for x in lineas]
+
+
+def _desarrollo_ec7(z: Zapata) -> list:
     h = hundimiento_critico(z)
     if h is None or h["A"] <= 0:
         return []
@@ -131,7 +156,7 @@ def _desarrollo(z: Zapata) -> list:
                     f"Rk/A' = (π + 2)·cu·sc·ic + q = {n(h['r'], 1)} kPa")]
     lineas.append(f"Rd = Rk/γR;v = {n(h['R'], 1)}/{n(g.gamma_Rv)} = {n(h['R'] / g.gamma_Rv, 1)} kN; "
                   f"aprovechamiento Vd/Rd = {n(h['u'])}")
-    return [_p("Desarrollo del hundimiento (combinación crítica)", _H2)] + [_p(t) for t in lineas]
+    return [_p("Desarrollo del hundimiento con EN 1997-1 (combinación crítica)", _H2)] + [_p(t) for t in lineas]
 
 
 def descripcion_talud(t) -> str:
@@ -140,9 +165,9 @@ def descripcion_talud(t) -> str:
 
 
 def criterio_equilibrio(g) -> str:
-    cte = f"CTE DB SE-C Tabla 2.1 (vuelco {n(g.cte_E_dst)}/{n(g.cte_E_stb)}; deslizamiento γR = {n(g.cte_R_desliz)}; acciones características)"
-    return "Vuelco y deslizamiento: " + {"envolvente": f"EN 1997-1 y {cte}; tienen que cumplir los dos.", "cte": f"solo {cte}.",
-                                         "ec7": "solo EN 1997-1 con el Anejo español. El CTE DB SE-C, más exigente en vuelco, no se comprueba."}[g.criterio_equilibrio]
+    cte = f"CTE DB SE-C Tabla 2.1 (vuelco {n(g.cte_E_dst)}/{n(g.cte_E_stb)}; deslizamiento γR = {n(g.cte_R_desliz)}; hundimiento γR = {n(g.cte_Rv)} con el Anejo F.1.1; acciones características)"
+    return "Vuelco, deslizamiento y hundimiento: " + {"envolvente": f"EN 1997-1 y {cte}; tienen que cumplir los dos.", "cte": f"solo {cte}.",
+                                         "ec7": "solo EN 1997-1 con el Anejo español. El CTE DB SE-C, obligatorio en edificación, no se comprueba."}[g.criterio_equilibrio]
 
 
 def _zapata(r: Resultado) -> list:
@@ -191,7 +216,7 @@ def _zapata(r: Resultado) -> list:
 
 HIPOTESIS = (
     "Zapata rígida; presiones lineales sin tracciones, también con despegue biaxial.",
-    "Hundimiento por EN 1997-1 Anexo D, sin factores de profundidad, con base horizontal. En los estratos que empiezan a más de "
+    "Hundimiento por EN 1997-1 Anexo D y, si se pide, por el CTE DB SE-C Anejo F.1.1, sin factores de profundidad, con base horizontal. En los estratos que empiezan a más de "
     "1,5·B, con la carga repartida 2:1 hasta su techo y tensiones netas.",
     "Estabilidad global solo con talud declarado: Bishop simplificado en deformación plana (DA-3), con la cimentación como carga en su plano de "
     "apoyo. No se buscan superficies planas ni quebradas.",

@@ -146,18 +146,18 @@ def _datos(base: Zapata, v: int) -> dict:
                          help="Solo si el estudio geotécnico la da; se comprueba en ELS además del hundimiento")
         d["hormigonada_in_situ"] = c[3].checkbox("Hormigonada in situ", base.hormigonada_in_situ, key=f"insitu{v}")
         d["q_Rk"] = num(st, "Resistencia característica al hundimiento q_Rk (kPa)", base.q_Rk, 10.0,
-                        help="Sin coeficientes: se divide por γR;v y se compara en ELU. No es la tensión admisible")
+                        help="Sin coeficientes: se divide por γR;v en ELU y por 3 con acciones características (CTE). No es la tensión admisible")
         g = base.coeficientes.model_dump()
         etiquetas = {"gamma_G": "γG", "gamma_G_fav": "γG favorable, terreno", "gamma_G_fav_hormigon": "γG favorable, hormigón", "gamma_Q": "γQ", "gamma_Rv": "γR;v hundimiento",
                      "gamma_Rh": "γR;h deslizamiento", "equ_G_dst": "EQU γG,dst", "equ_G_stb": "EQU γG,stb",
                      "equ_Q_dst": "EQU γQ,dst", "cte_E_dst": "CTE vuelco, γE dst", "cte_E_stb": "CTE vuelco, γE stb",
-                     "cte_R_desliz": "CTE γR deslizamiento", "gamma_c": "γc", "gamma_s": "γs", "alpha_cc": "αcc"}
+                     "cte_R_desliz": "CTE γR deslizamiento", "cte_Rv": "CTE γR hundimiento", "gamma_c": "γc", "gamma_s": "γs", "alpha_cc": "αcc"}
         c = st.columns(4)
         d["coeficientes"] = g | {k: num(c[i % 4], t, g[k]) for i, (k, t) in enumerate(etiquetas.items())}
         d["coeficientes"]["criterio_equilibrio"] = st.selectbox(
-            "Norma en vuelco y deslizamiento", ["envolvente", "ec7", "cte"], ["envolvente", "ec7", "cte"].index(g["criterio_equilibrio"]), key=f"crit{v}",
+            "Norma en vuelco, deslizamiento y hundimiento", ["envolvente", "ec7", "cte"], ["envolvente", "ec7", "cte"].index(g["criterio_equilibrio"]), key=f"crit{v}",
             format_func={"envolvente": "Eurocódigo 7 y CTE: tienen que cumplir los dos", "ec7": "Solo Eurocódigo 7 (Anejo español)", "cte": "Solo CTE DB SE-C"}.get,
-            help="En edificación en España el CTE es obligatorio. En vuelco es más exigente: 1,8 lo que vuelca y 0,9 lo que estabiliza")
+            help="En edificación en España el CTE es obligatorio. Vuelco 1,8/0,9, deslizamiento 1,5 y hundimiento 3, con acciones características")
         st.caption("Por defecto, Anejo Nacional español para edificación. En otras obras, γR;v = 1,85.")
         if g != Coeficientes().model_dump():
             st.caption("Este proyecto usa coeficientes distintos de los que vienen por defecto.")

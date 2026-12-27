@@ -37,7 +37,7 @@ def _datos(b: Losa, v: int) -> dict:
     num(c[3], "Tensión admisible bruta (kPa)", "q_adm", 10.0, help="Solo si el estudio no da φ', c' o cu")
 
     num(st, "Resistencia característica al hundimiento q_Rk (kPa)", "q_Rk", 10.0,
-        help="Sin coeficientes: se divide por γR;v y se compara en ELU. No es la tensión admisible")
+        help="Sin coeficientes: se divide por γR;v en ELU y por 3 con acciones características (CTE). No es la tensión admisible")
     def suelto(sitio, etiqueta, x, paso, **kw):
         return sitio.number_input(etiqueta, value=None if x is None else float(x), step=paso, min_value=0.0, key=f"los_tal_{etiqueta}{v}", **kw)
 
@@ -104,15 +104,15 @@ def _datos(b: Losa, v: int) -> dict:
                                   key=f"los_s{k}{v}")
             d[f"base_{cara}"] = {"diametro": fi, "separacion": s} if fi and s else None
         etiquetas = {"gamma_G": "γG", "gamma_G_fav": "γG favorable, terreno", "gamma_G_fav_hormigon": "γG favorable, hormigón", "gamma_Q": "γQ", "gamma_Rv": "γR;v hundimiento",
-                     "gamma_Rh": "γR;h deslizamiento", "gamma_c": "γc", "gamma_s": "γs", "alpha_cc": "αcc"}
+                     "gamma_Rh": "γR;h deslizamiento", "cte_Rv": "CTE γR hundimiento", "gamma_c": "γc", "gamma_s": "γs", "alpha_cc": "αcc"}
         g = b.coeficientes.model_dump()
         c = st.columns(4)
         d["coeficientes"] = {**g, **{k: c[i % 4].number_input(x, value=float(g[k]), step=0.05, key=f"los_{k}{v}")
                                      for i, (k, x) in enumerate(etiquetas.items())}}
         d["coeficientes"]["criterio_equilibrio"] = st.selectbox(
-            "Norma en vuelco y deslizamiento", ["envolvente", "ec7", "cte"], ["envolvente", "ec7", "cte"].index(g["criterio_equilibrio"]), key=f"los_crit{v}",
+            "Norma en vuelco, deslizamiento y hundimiento", ["envolvente", "ec7", "cte"], ["envolvente", "ec7", "cte"].index(g["criterio_equilibrio"]), key=f"los_crit{v}",
             format_func={"envolvente": "Eurocódigo 7 y CTE: tienen que cumplir los dos", "ec7": "Solo Eurocódigo 7 (Anejo español)", "cte": "Solo CTE DB SE-C"}.get,
-            help="En edificación en España el CTE es obligatorio. En vuelco es más exigente: 1,8 lo que vuelca y 0,9 lo que estabiliza")
+            help="En edificación en España el CTE es obligatorio. Vuelco 1,8/0,9, deslizamiento 1,5 y hundimiento 3, con acciones características")
     return {**b.model_dump(), **d}
 
 

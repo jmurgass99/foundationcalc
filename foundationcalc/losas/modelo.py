@@ -92,7 +92,7 @@ class Losa(_Base):
     talud_frontal: Optional[TaludFrontal] = Field(None, description="Terreno descendente junto a la cimentación; vacío = horizontal")
     q_Rk: Optional[float] = Field(
         None, gt=0, description="Resistencia CARACTERÍSTICA al hundimiento del estudio geotécnico (kPa), sin coeficientes; "
-                                "se divide por γR;v y se compara en ELU. No es la tensión admisible")
+                                "se divide por γR;v en ELU y por 3 con acciones características (CTE). No es la tensión admisible")
     ks: Optional[float] = Field(None, gt=0, description="Módulo de balasto (kN/m³) YA corregido al tamaño de la losa; "
                                                         "no el de la placa de 30 cm")
     variacion_ks: float = Field(2.0, ge=1, description="El armado cubre ks/variación, ks y ks·variación")
