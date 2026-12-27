@@ -84,7 +84,7 @@ from foundationcalc.muros import Estrato, Muro, comprobar_muro, memoria_muro_pdf
 
 r = comprobar_muro(Muro(
     H=5.0, e_coronacion=0.30, e_base=0.50, puntera=1.0, talon=3.0, canto=0.60, tierras_puntera=0.40, sobrecarga=10,
-    relleno=Estrato(espesor=6, gamma=19, phi=30),
+    relleno=Estrato(espesor=6, gamma=19, phi=30), tipo_relleno="granular",
     estratos=[Estrato(nombre="Grava", espesor=15, gamma=20, phi=35, E=50)]))
 print(r.estado, [a.texto for a in r.armados])
 open("muro.pdf", "wb").write(memoria_muro_pdf(r))

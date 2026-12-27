@@ -126,9 +126,10 @@ def test_losa_como_zapata_unica():
 # ------------------------------------------------------------------- muros
 def muro(**k) -> Muro:
     return Muro(**(dict(H=4.0, e_coronacion=0.30, e_base=0.30, puntera=0.70, talon=2.0, canto=0.50, sobrecarga=10.0,
-                        relleno=Estrato(nombre="Relleno", espesor=10, gamma=18, gamma_sat=20, phi=30), estratos=[ARENA]) | k))
+                        relleno=Estrato(nombre="Relleno", espesor=10, gamma=18, gamma_sat=20, phi=30), tipo_relleno="granular", estratos=[ARENA]) | k))
 
 
+GRAVA = Estrato(nombre="Grava", espesor=30, gamma=20, phi=36, E=60)
 KA, B = 1 / 3, 3.0
 PG, PQ = KA * 18 * 4.5 ** 2 / 2, KA * 10 * 4.5
 PESOS = [(0.3 * 4 * 25, 0.85), (3 * 0.5 * 25, 1.5), (2 * 4 * 18, 2.0)]
@@ -207,6 +208,31 @@ def test_relleno_con_cohesion_nunca_cumple_el_cte():
     assert comprobar_muro(muro(relleno=limo, sobrecarga=80.0))["deslizamiento_cte"].estado is Estado.NO_CUMPLE
     solo_ec7 = comprobar_muro(muro(relleno=limo, coeficientes=CoeficientesMuro.espana("otras")))
     assert not any(c.clave.endswith("_cte") for c in solo_ec7.comprobaciones)
+
+
+@pytest.mark.parametrize("cambio", [
+    dict(tipo_relleno="fino"), dict(tipo_relleno=None),
+    dict(relleno=Estrato(nombre="Limo", espesor=10, gamma=18, phi=30, cu=40)),            # se declara granular, pero tiene cu
+])
+def test_relleno_arcilloso_o_sin_declarar_con_c_cero_nunca_cumple_el_cte(cambio):
+    """Antes, un limo con c' = 0 daba CUMPLE (auditoría, punto 37)."""
+    base = dict(talon=2.6, q_Rk=900, estratos=[GRAVA])
+    bueno, r = comprobar_muro(muro(**base)), comprobar_muro(muro(**(base | cambio)))
+    claves = [c.clave for c in bueno.comprobaciones if c.clave.endswith("_cte")]
+    assert bueno.estado == "CUMPLE" and {"vuelco_cte", "deslizamiento_cte", "hundimiento_cte", "q_Rk_cte"} <= set(claves)
+    assert all(r[k].estado is Estado.NO_COMPROBADO for k in claves) and r.estado == "INCOMPLETO"
+    assert any("empuje activo" in a for a in r.avisos) and not any("empuje activo" in a for a in bueno.avisos)
+    assert comprobar_muro(muro(**(base | cambio | dict(sobrecarga=300.0)))).estado == "NO CUMPLE"        # lo que falla sigue fallando
+    ec7 = comprobar_muro(muro(**(base | cambio | dict(coeficientes=CoeficientesMuro.espana("otras")))))
+    assert ec7.estado == "CUMPLE" and any("empuje activo" in a for a in ec7.avisos)
+
+
+def test_un_muro_guardado_sin_tipo_de_relleno_se_abre_y_queda_incompleto():
+    m = muro(talon=2.6, estratos=[GRAVA])
+    viejo = m.model_dump(mode="json", exclude={"tipo_relleno"})
+    r = comprobar_muro(Muro.model_validate(viejo))
+    assert r.estado == "INCOMPLETO" and "Falta el tipo de suelo del relleno" in r["vuelco_cte"].detalle
+    assert comprobar_muro(Muro.model_validate(viejo | {"tipo_relleno": "granular"})).estado == "CUMPLE"
 
 
 def test_muro_con_talud_delante_resiste_menos():

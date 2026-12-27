@@ -66,6 +66,9 @@ class Muro(_Base):
     sobrecarga: float = Field(0.0, ge=0)
     psi2: float = Field(0.7, ge=0, le=1, description="ψ2 de la sobrecarga, para fisuración; 0,7 en CTE DB SE Tabla 4.2, acciones variables del terreno")
     relleno: Estrato
+    tipo_relleno: Optional[Literal["granular", "fino"]] = Field(
+        None, description="Suelo del relleno: «granular» (gravas y arenas) o «fino» (limos y arcillas, también con c' = 0). "
+                          "Vacío = sin declarar: las comprobaciones del CTE no pueden dar CUMPLE")
     estratos: list[Estrato] = Field(..., min_length=1)
     talud_frontal: Optional[TaludFrontal] = Field(None, description="Terreno descendente junto a la cimentación; vacío = horizontal")
     q_Rk: Optional[float] = Field(
@@ -103,6 +106,11 @@ class Muro(_Base):
     def D(self) -> float:
         """Profundidad del plano de apoyo bajo el terreno de delante."""
         return self.canto + self.tierras_puntera
+
+    @property
+    def relleno_fino(self) -> bool:
+        """Limo o arcilla, porque se declara o porque lo delatan c' o cu."""
+        return self.tipo_relleno == "fino" or self.relleno.c > 0 or self.relleno.cu is not None
 
     @property
     def rho_horizontal(self) -> float:

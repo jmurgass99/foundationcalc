@@ -125,12 +125,21 @@ def _hundimiento(m: Muro) -> list[Comprobacion]:
 
 
 def comprobaciones(m: Muro) -> list[Comprobacion]:
-    """Con cohesión en el relleno no se da por bueno nada: 6.2.5 (8.6) pide K ≥ 1 en arcillas y limos, y aquí el empuje es el activo."""
+    """Solo da por bueno un relleno granular declarado: 6.2.5 (8.6) pide K ≥ 1 en arcillas y limos, y aquí el empuje es el activo."""
     out = [_vuelco(m), *_hundimiento(m), _deslizamiento(m)]
-    if m.relleno.c > 0:
-        out = [_sin(c.clave, c.nombre, c.norma, "Relleno con cohesión: con arcillas o limos en el trasdós, el CTE DB SE-C 6.2.5 pide un coeficiente de empuje "
-                    "no inferior a 1, que no se calcula. Con el empuje activo cumpliría.") if c.estado is Estado.CUMPLE else c for c in out]
-    return out
+    motivo = _pega_del_relleno(m)
+    return [_sin(c.clave, c.nombre, c.norma, motivo) if motivo and c.estado is Estado.CUMPLE else c for c in out]
+
+
+def _pega_del_relleno(m: Muro) -> str:
+    """Por qué el empuje activo no vale con el CTE para este relleno; vacío si vale."""
+    pide = "el CTE DB SE-C 6.2.5 pide un coeficiente de empuje no inferior a 1, que no se calcula. Con el empuje activo cumpliría."
+    if m.relleno_fino:
+        dato = "Relleno de limo o arcilla" if m.tipo_relleno == "fino" else "Relleno con cohesión (c' o cu)"
+        return f"{dato}: con arcillas o limos en el trasdós, {pide}"
+    if m.tipo_relleno is None:
+        return f"Falta el tipo de suelo del relleno (granular, o limo o arcilla): si es limo o arcilla, {pide}"
+    return ""
 
 
 __all__ = ["comprobaciones", "momentos", "presion"]
