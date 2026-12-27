@@ -1,4 +1,4 @@
-"""Página web de zapatas aisladas: una zapata o un lote de pilares desde CSV."""
+"""Página web de zapatas aisladas: una zapata o el cuadro de una obra desde CSV."""
 
 from __future__ import annotations
 
@@ -8,7 +8,10 @@ from pydantic import ValidationError
 
 from foundationcalc.zapatas import PSI, AccionSismica, Coeficientes, Resultado, Zapata, comprobar, dimensionar, memoria_pdf
 from foundationcalc.zapatas.__main__ import _ejemplo
-from foundationcalc.zapatas.entrada import PLANTILLA_CSV, calcular_lote, tabla_a_csv, tabla_lote
+from foundationcalc.zapatas.entrada import (
+    ARMADOS, GEOMETRIA, OPCIONALES, PLANTILLA_CSV, calcular_lote, leer_armado, leer_csv, leer_texto, pilares_a_csv, procesos_disponibles,
+    tabla_a_csv, tabla_lote, texto_armado,
+)
 
 _COLS_ACC = ["nombre", "tipo", "categoria", "origen", "grupo", "N", "Mx", "My", "Vx", "Vy"]
 _COLS_EST = ["nombre", "espesor", "gamma", "gamma_sat", "phi", "phi_cv", "c", "cu", "E"]
@@ -216,32 +219,88 @@ def _una(base: Zapata, v: int) -> None:
         st.info("Has cambiado los datos: vuelve a calcular.")
 
 
+def _cuadro(pilares: dict[str, dict], v: int) -> dict[str, dict]:
+    """Tabla editable con una fila por zapata. Devuelve los pilares con los datos que han quedado en ella."""
+    df = pd.DataFrame([{"pilar": k} | {c: texto_armado(p.get(c)) if c in ARMADOS else p.get(c) for c in OPCIONALES} for k, p in pilares.items()],
+                      columns=["pilar", *OPCIONALES]).astype({c: float for c in GEOMETRIA})
+    texto = st.column_config.TextColumn
+    ayuda = "Ø16 c/200 mm, Ø16c/20 o 7Ø16 c/25 cm. Vacío: el de la otra pestaña o, si no hay, lo propone el programa"
+    df = st.data_editor(df, hide_index=True, disabled=["pilar"], width="stretch", key=f"cuadro{v}", column_config={
+        c: st.column_config.NumberColumn(f"{c} (m)", format="%.2f") for c in GEOMETRIA} | {
+        c: texto(t, help=ayuda) for c, t in zip(ARMADOS, ("armado X", "armado Y", "superior X", "superior Y"))})
+    out = {}
+    for f in _filas(df):
+        nombre = f.pop("pilar")
+        try:
+            datos = {c: leer_armado(x) if c in ARMADOS else x for c, x in f.items() if str(x).strip()}
+        except ValueError as err:
+            raise ValueError(f"{nombre}: {err}") from None
+        out[nombre] = {k: pilares[nombre][k] for k in ("acciones", "combinaciones")} | datos
+    return out
+
+
 def _lote() -> None:
     base = st.session_state.get("zapata_actual")
     if base is None:
-        st.error("Corrige antes los datos de la pestaña «Una zapata»: el lote usa su terreno, materiales y coeficientes.")
+        st.error("Corrige antes los datos de la pestaña «Una zapata»: el cuadro usa su terreno, materiales y coeficientes.")
         return
-    st.write("Sube los esfuerzos de todos los pilares. El terreno, los materiales, D y los coeficientes salen de la otra pestaña.")
-    st.download_button("Plantilla CSV", "\ufeff" + PLANTILLA_CSV, "pilares.csv", "text/csv")
-    f = st.file_uploader("CSV de pilares", type=["csv", "txt"])
+    st.write("Sube una tabla con las acciones de todos los pilares y, si ya las tienes, las medidas y el armado de cada zapata. "
+             "Lo que la tabla deja vacío, y el terreno, los materiales y los coeficientes, salen de la otra pestaña.")
+    st.download_button("Plantilla CSV", "\ufeff" + PLANTILLA_CSV, "zapatas_entrada.csv", "text/csv")
+    f = st.file_uploader("CSV de zapatas", type=["csv", "txt"])
     if f is None:
         return
-    crudo = f.getvalue()
+    ss = st.session_state
     try:
-        texto = crudo.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        texto = crudo.decode("cp1252")
-    try:
-        filas = calcular_lote(base, texto)
+        if ss.get("lote_fichero") != f.file_id:
+            ss.pop("lote_res", None)
+            ss.pop("lote_fichero", None)
+            ss["lote_pilares"] = leer_csv(leer_texto(f.getvalue()))
+            ss["lote_fichero"], ss["lote_version"] = f.file_id, ss.get("lote_version", 0) + 1
+        pilares = _cuadro(ss["lote_pilares"], ss["lote_version"])
     except ValueError as err:
         st.error(_error(err))
         return
-    tabla = tabla_lote(filas)
+    todas = st.radio("Qué hacer", [False, True], horizontal=True, key="lote_modo", format_func={
+        False: "Comprobar las que tienen Lx, Ly y h, y dimensionar las demás", True: "Dimensionar todas"}.get)
+    c = st.columns([1, 1, 3])
+    calcular = c[0].button("Calcular el cuadro", type="primary", width="stretch")
+    c[1].download_button("Guardar la tabla (CSV)", pilares_a_csv(pilares), "zapatas_entrada.csv", "text/csv", width="stretch",
+                         help="Con los cambios hechos aquí, para volver a abrirla")
+    datos = (base, pilares, todas)
+    if calcular:
+        ss.pop("lote_res", None)
+        barra = st.progress(0.0, "Calculando…")
+        try:
+            filas = calcular_lote(base, pilares, True if todas else None, procesos=procesos_disponibles(),
+                                  progreso=lambda i, n: barra.progress(i / n, f"{i} de {n} zapatas"))
+        except ValueError as err:
+            st.error(_error(err))
+            return
+        finally:
+            barra.empty()
+        ss["lote_res"] = (datos, filas, tabla_lote(filas))
+        ss.pop("lote_pdf", None)
+    if "lote_res" not in ss:
+        return
+    calculados, filas, tabla = ss["lote_res"]
+    if calculados != datos:
+        st.info("Has cambiado los datos: vuelve a calcular.")
+        return
+    estados = [x["Estado"] for x in tabla]
+    st.markdown(" · ".join(f"**{estados.count(e)}** {e}" for e in ("CUMPLE", "NO CUMPLE", "INCOMPLETO", "ERROR") if e in estados))
     st.dataframe(pd.DataFrame(tabla), hide_index=True, width="stretch")
-    st.download_button("Descargar tabla (CSV)", tabla_a_csv(tabla), "zapatas.csv", "text/csv")
-    rs = [x.resultado for x in filas if x.resultado]
-    if rs:
-        st.download_button("Descargar memoria de todas (PDF)", memoria_pdf(rs), "zapatas.pdf", "application/pdf")
+    st.download_button("Descargar resultados (CSV)", tabla_a_csv(tabla), "zapatas.csv", "text/csv")
+    # Con muchas acciones, la memoria tarda más de un segundo por zapata: solo se escribe si se pide.
+    if "lote_pdf" not in ss and st.button("Preparar memoria de todas (PDF)"):
+        with st.spinner("Escribiendo la memoria…"):
+            ss["lote_pdf"] = memoria_pdf([x.resultado for x in filas if x.resultado], resumen=tabla)
+        st.rerun()
+    if "lote_pdf" in ss:
+        st.download_button("Descargar memoria de todas (PDF)", ss["lote_pdf"], "zapatas.pdf", "application/pdf")
+    buenas = {x.pilar: x.resultado for x in filas if x.resultado}
+    if buenas:
+        _mostrar(buenas[st.selectbox("Ver el detalle de", list(buenas), key=f"lote_detalle{ss['lote_version']}")])
 
 
 def pagina() -> None:
@@ -256,7 +315,7 @@ def pagina() -> None:
             st.error(_error(err))
         st.session_state["zapata_fichero"] = f.file_id
     st.session_state.setdefault("zapata_base", _ejemplo())
-    una, lote = st.tabs(["Una zapata", "Lote de pilares (CSV)"])
+    una, lote = st.tabs(["Una zapata", "Cuadro de zapatas (CSV)"])
     st.session_state.pop("zapata_actual", None)
     with una:
         _una(st.session_state["zapata_base"], st.session_state.get("zapata_version", 0))

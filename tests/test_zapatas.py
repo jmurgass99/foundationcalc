@@ -3,6 +3,7 @@ soluciones cerradas, integración bruta y desarrollos a mano escritos aquí."""
 
 from __future__ import annotations
 
+import io
 import math
 
 import numpy as np
@@ -10,12 +11,12 @@ import pytest
 from pydantic import ValidationError
 
 from foundationcalc.zapatas import (
-    Accion, Armado, Coeficientes, CombinacionDirecta, Estado, Estrato, Zapata, calcular_lote, cargar, comprobar, dimensionar,
-    guardar, leer_csv, memoria_pdf, tabla_lote,
+    Accion, AccionSismica, Armado, Coeficientes, CombinacionDirecta, Estado, Estrato, Sismo, Zapata, calcular_lote, cargar, comprobar,
+    dimensionar, guardar, leer_csv, memoria_pdf, pilares_a_csv, tabla_lote,
 )
 from foundationcalc.zapatas.calculo import hundimiento_critico, tension_efectiva
 from foundationcalc.zapatas.combinaciones import generar
-from foundationcalc.zapatas.entrada import PLANTILLA_CSV
+from foundationcalc.zapatas.entrada import PLANTILLA_CSV, leer_armado, leer_texto, texto_armado
 from foundationcalc.zapatas.presiones import resolver, vuelo
 
 ARENA = Estrato(nombre="Arena", espesor=10, gamma=19, gamma_sat=20, phi=32, E=40)
@@ -315,3 +316,100 @@ def test_pagina_web():
     assert not at.exception
     next(b for b in at.button if b.label == "Dimensionar").click().run()
     assert not at.exception and "CUMPLE" in at.success[0].value
+
+
+# ------------------------------------------------------------ cuadro de zapatas en una sola tabla
+CAB = "pilar;nombre;tipo;categoria;N;My;Lx;Ly;h;D;armado_x;armado_y\n"
+
+
+@pytest.mark.parametrize("texto,phi,s,n", [
+    ("Ø16 c/200 mm", 16, 200, None), ("ø16c/20", 16, 200, None), ("7Ø16 c/25 cm", 16, 250, 7), ("12Ø12 c/125 mm con patilla", 12, 125, 12),
+    ("16 c/12,5", 16, 125, None), ("Φ20 c/0,15 m", 20, 150, None), ("Ø16 @ 150", 16, 150, None)])
+def test_armado_escrito_como_en_un_plano(texto, phi, s, n):
+    a = leer_armado(texto)
+    assert (a.diametro, a.separacion, a.n) == (phi, s, n) and leer_armado(texto_armado(a)) == a
+
+
+@pytest.mark.parametrize("texto", ["16", "7Ø16", "Ø15 c/200", "Ø16 c/20 mm", "Ø16 c/200 cm", "Ø16 c/20 + Ø12 c/20", "16/20", "HEB200"])
+def test_armado_dudoso_da_error(texto):
+    with pytest.raises(ValueError, match="armado"):
+        leer_armado(texto)
+
+
+def test_cuadro_da_lo_mismo_que_cada_zapata_por_separado():
+    csv = CAB + ("A;;;;;;2,6;2,2;0,6;1,2;Ø16 c/15;Ø16 c/175 mm\nA;G;G;;700;60;;;;;;\nA;Q;Q;residencial;250;30;;;;;;\n"
+                 "B;G;G;;300;0;1,2;1,2;0,45;;14Ø12 c/80;\nC;G;G;;500;20;;;;;;\n")
+    base = zapata()
+    a, b, c = calcular_lote(base, csv)
+    acc = [Accion(nombre="G", tipo="G", N=700, My=60), Accion(nombre="Q", tipo="Q", categoria="residencial", N=250, My=30)]
+    assert a.resultado == comprobar(zapata(nombre="A", Lx=2.6, Ly=2.2, D=1.2, acciones=acc, armado_x=Armado(diametro=16, separacion=150),
+                                           armado_y=Armado(diametro=16, separacion=175)))
+    assert b.resultado == comprobar(zapata(nombre="B", Lx=1.2, Ly=1.2, h=0.45, acciones=[Accion(nombre="G", tipo="G", N=300)],
+                                           armado_x=Armado(diametro=12, separacion=80, n=14)))
+    assert c.resultado == dimensionar(zapata(nombre="C", acciones=[Accion(nombre="G", tipo="G", N=500, My=20)]))
+    t = tabla_lote([a, b, c])
+    assert [f["Cálculo"] for f in t] == ["comprobada", "comprobada", "dimensionada"]
+    assert "armado inferior Y propuesto" in t[1]["Observaciones"] and "propuesto" not in t[0]["Observaciones"] + t[2]["Observaciones"]
+
+
+def test_cuadro_no_inventa_medidas():
+    fila = "A;G;G;;300;0;{};;;\n"
+    falta, = calcular_lote(zapata(), CAB + fila.format("2;2;"))
+    assert falta.resultado is None and "faltan h" in falta.error
+    # Una zapata menor que el pilar es un error de datos: al comprobar no se agranda
+    chica, = calcular_lote(zapata(), CAB + fila.format("0,3;0,3;0,5"))
+    assert chica.resultado is None and "no cabe" in chica.error
+    chica, = calcular_lote(zapata(Lx=0.6, Ly=0.6), "pilar;nombre;tipo;N;pilar_x;pilar_y\nA;G;G;300;0,8;0,8\n", dimensiona=False)
+    assert "no cabe" in chica.error
+    base, = calcular_lote(zapata(), "pilar;nombre;tipo;N\nA;G;G;300\n", dimensiona=False)
+    assert base.comprobada and "medidas del proyecto" in tabla_lote([base])[0]["Observaciones"]
+    with pytest.raises(ValueError, match="fila 3.*h distinto"):
+        leer_csv(CAB + "A;G;G;;300;0;2;2;0,5;;;\nA;Q;Q;viento;0;9;2;2;0,6;;;\n")
+    with pytest.raises(ValueError, match="fila 2.*diámetro"):
+        leer_csv(CAB + "A;G;G;;300;0;2;2;0,5;;Ø15 c/200;\n")
+
+
+def test_lote_rechaza_el_sismo_de_un_solo_pilar():
+    base = zapata(sismo=Sismo(ag=0.1, S=1.2, acciones=[AccionSismica(nombre="E", My=50)]))
+    with pytest.raises(ValueError, match="sismo"):
+        calcular_lote(base, PLANTILLA_CSV)
+
+
+def test_tabla_ida_y_vuelta_y_codificaciones_de_excel():
+    p = leer_csv(PLANTILLA_CSV)
+    assert leer_csv(pilares_a_csv(p)) == p
+    for cod in ("utf-8-sig", "utf-16", "cp1252"):
+        assert leer_csv(leer_texto(PLANTILLA_CSV.encode(cod))) == p
+
+
+def test_lote_en_paralelo_igual_que_en_serie():
+    csv = CAB + "".join(f"P{i};G;G;;{200 + 50 * i};10;2;2;{'0,5' if i != 4 else ''};;;\n" for i in range(10))
+    pasos = []
+    par = calcular_lote(zapata(), csv, procesos=2, progreso=lambda i, n: pasos.append((i, n)))
+    assert par == calcular_lote(zapata(), csv)
+    assert par[4].error and pasos == [(i, 9) for i in range(1, 10)]
+
+
+def test_memoria_del_lote_nombra_las_que_fallan():
+    pypdf = pytest.importorskip("pypdf")
+    filas = calcular_lote(zapata(), CAB + "A;G;G;;300;0;2;2;0,5;;;\nMALA;G;G;;300;0;2;2;;;;\n")
+    pdf = memoria_pdf([f.resultado for f in filas if f.resultado], resumen=tabla_lote(filas))
+    paginas = [" ".join(p.extract_text().split()) for p in pypdf.PdfReader(io.BytesIO(pdf)).pages]
+    assert "MALA" in paginas[0] and "ERROR" in paginas[0] and "faltan h" in paginas[0] and "Zapata A" in paginas[1]
+
+
+def test_pagina_web_cuadro():
+    pytest.importorskip("streamlit")
+    from streamlit.testing.v1 import AppTest
+    at = AppTest.from_string("from foundationcalc.dashboard.zapata_page import pagina\npagina()", default_timeout=60).run()
+    subir = next(u for u in at.get("file_uploader") if u.label == "CSV de zapatas")
+    subir.upload("obra.csv", PLANTILLA_CSV.encode("cp1252"), "text/csv").run()
+    assert not at.exception and not at.error
+    next(b for b in at.button if b.label == "Calcular el cuadro").click().run()
+    assert not at.exception and not at.error
+    t = next(d.value for d in at.dataframe if "Cálculo" in d.value.columns)
+    assert list(t["Cálculo"]) == ["comprobada", "dimensionada"] and list(t["Estado"]) == ["CUMPLE", "CUMPLE"]
+    next(b for b in at.button if b.label.startswith("Preparar memoria")).click().run()
+    assert not at.exception and at.session_state["lote_pdf"].startswith(b"%PDF")
+    next(r for r in at.radio if r.label == "Qué hacer").set_value(True).run()
+    assert any("vuelve a calcular" in i.value for i in at.info)

@@ -1,30 +1,46 @@
-"""Lectura de proyectos JSON y tablas CSV (una fila por pilar y acción) y cálculo por lotes."""
+"""Lectura de proyectos JSON y tablas CSV (pilares, zapatas y acciones) y cálculo por lotes."""
 
 from __future__ import annotations
 
 import csv
 import io
-from dataclasses import dataclass
+import multiprocessing
+import os
+import re
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable, Optional, Union
+from typing import Callable, Iterable, Optional, Union
 
 from pydantic import ValidationError
 
 from .calculo import comprobar, dimensionar
-from .modelo import Accion, CombinacionDirecta, Resultado, Zapata
+from .modelo import Accion, Armado, CombinacionDirecta, Resultado, Zapata
 
 COLUMNAS = ("pilar", "nombre", "tipo", "categoria", "origen", "grupo", "N", "Mx", "My", "Vx", "Vy")
-OPCIONALES = ("pilar_x", "pilar_y")
+MEDIDAS = ("Lx", "Ly", "h")
+GEOMETRIA = ("pilar_x", "pilar_y", *MEDIDAS, "D", "exc_x", "exc_y")
+ARMADOS = ("armado_x", "armado_y", "armado_sup_x", "armado_sup_y")
+OPCIONALES = GEOMETRIA + ARMADOS
+_ESFUERZOS = ("N", "Mx", "My", "Vx", "Vy")
 _TIPOS_COMB = {"elu": "ELU", "equ": "EQU", "els-car": "ELS-car", "els-cp": "ELS-cp"}
 
-PLANTILLA_CSV = """pilar;nombre;tipo;categoria;grupo;N;Mx;My;Vx;Vy;pilar_x;pilar_y
-P1;G;G;;;700;0;30;15;0;0,40;0,40
-P1;Q;Q;residencial;;300;0;15;8;0;0,40;0,40
-P1;V+x;Q;viento;viento;0;0;90;40;0;0,40;0,40
-P1;V-x;Q;viento;viento;0;0;-90;-40;0;0,40;0,40
-P2;G;G;;;1150;0;0;0;0;0,50;0,40
-P2;Q;Q;residencial;;480;0;0;0;0;0,50;0,40
+# P1 trae sus medidas y se comprueba; P2 no, y se dimensiona.
+PLANTILLA_CSV = """pilar;nombre;tipo;categoria;grupo;N;Mx;My;Vx;Vy;pilar_x;pilar_y;Lx;Ly;h;D;armado_x;armado_y
+P1;;;;;;;;;;0,40;0,40;2,20;2,20;0,55;1,50;Ø16 c/175 mm;Ø16 c/175 mm
+P1;G;G;;;700;0;30;15;0;;;;;;;;
+P1;Q;Q;residencial;;300;0;15;8;0;;;;;;;;
+P1;V+x;Q;viento;viento;0;0;90;40;0;;;;;;;;
+P1;V-x;Q;viento;viento;0;0;-90;-40;0;;;;;;;;
+P2;;;;;;;;;;0,50;0,40;;;;;;
+P2;G;G;;;1150;0;0;0;0;;;;;;;;
+P2;Q;Q;residencial;;480;0;0;0;0;;;;;;;;
 """
+
+DIAMETROS = (6, 8, 10, 12, 14, 16, 20, 25, 32, 40)
+_ARMADO = re.compile(r"(?:(?P<n>\d+)?\s*[ØøφϕΦ∅⌀])?\s*(?P<phi>\d+)\s*(?:mm)?\s*(?:c\s*/|@)\s*(?P<s>\d+(?:[.,]\d+)?)\s*(?P<u>mm|cm|m)?"
+                     r"(?:\s+con patilla)?", re.IGNORECASE)
 
 
 def _numero(texto: Optional[str], donde: str) -> float:
@@ -39,10 +55,43 @@ def _numero(texto: Optional[str], donde: str) -> float:
         raise ValueError(f"{donde}: «{t}» no es un número") from None
 
 
-def leer_csv(texto: str) -> dict[str, dict]:
-    """Agrupa las filas por pilar: {pilar: {"acciones" | "combinaciones": [...], "pilar_x": ..., "pilar_y": ...}}.
+def leer_armado(texto: str) -> Armado:
+    """«Ø16 c/200 mm», «Ø16c/20» o «7Ø16 c/25 cm».
 
-    Admite «;» con coma decimal (Excel en español), «,» con punto decimal y tabulador.
+    Sin unidad, una separación menor que 50 son centímetros y el resto milímetros: ni 5 cm o menos ni 50 cm o más se arman en una zapata.
+    """
+    m = _ARMADO.fullmatch(texto.strip())
+    if not m:
+        raise ValueError(f"armado «{texto.strip()}» no reconocido: escríbelo como Ø16 c/200 mm o 7Ø16 c/20 cm, con una sola capa")
+    phi, s, u = int(m["phi"]), float(m["s"].replace(",", ".")), (m["u"] or "").lower()
+    if phi not in DIAMETROS:
+        raise ValueError(f"armado «{texto.strip()}»: Ø{phi} no es un diámetro comercial")
+    s *= {"mm": 1, "cm": 10, "m": 1000}[u or ("cm" if s < 50 else "mm")]
+    if not 50 <= s <= 500:
+        raise ValueError(f"armado «{texto.strip()}»: una separación de {s:g} mm no es creíble; revisa la unidad")
+    return Armado(diametro=phi, separacion=round(s, 6), n=int(m["n"]) if m["n"] else None)
+
+
+def texto_armado(a: Optional[Armado]) -> str:
+    """Inversa de ``leer_armado``."""
+    return "" if a is None else f"{a.n or ''}Ø{a.diametro:g} c/{a.separacion:g} mm".replace(".", ",")
+
+
+def leer_texto(crudo: bytes) -> str:
+    """Texto de un CSV guardado por Excel: UTF-8, UTF-16 o la codificación de Windows en español."""
+    if crudo[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return crudo.decode("utf-16")
+    try:
+        return crudo.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return crudo.decode("cp1252")
+
+
+def leer_csv(texto: str) -> dict[str, dict]:
+    """Agrupa las filas por pilar: {pilar: {"acciones": [...], "combinaciones": [...], "pilar_x": ..., "Lx": ..., "armado_x": ...}}.
+
+    Admite «;» con coma decimal (Excel en español), «,» con punto decimal y tabulador. Los datos de la zapata (``OPCIONALES``) van
+    en cualquier fila de su pilar, o en una propia sin acción; si se repiten, tienen que coincidir.
     """
     texto = texto.lstrip("\ufeff")
     cab = texto.splitlines()[0] if texto.strip() else ""
@@ -66,7 +115,17 @@ def leer_csv(texto: str) -> dict[str, dict]:
         if not pilar:
             raise ValueError(f"fila {i}: falta el nombre del pilar")
         p = out.setdefault(pilar, {"acciones": [], "combinaciones": []})
-        v = {k: _numero(f.get(k), f"fila {i}, columna {k}") for k in ("N", "Mx", "My", "Vx", "Vy")}
+        for k in OPCIONALES:
+            if (f.get(k) or "").strip():
+                try:
+                    nuevo = leer_armado(f[k]) if k in ARMADOS else _numero(f[k], f"columna {k}")
+                except ValueError as err:
+                    raise ValueError(f"fila {i}: {err}") from None
+                if p.setdefault(k, nuevo) != nuevo:
+                    raise ValueError(f"fila {i}: {k} distinto del dado antes para «{pilar}»")
+        if any((f.get(k) or "").strip() for k in OPCIONALES) and not any((f.get(k) or "").strip() for k in COLUMNAS[1:]):
+            continue                                        # fila con solo los datos de la zapata
+        v = {k: _numero(f.get(k), f"fila {i}, columna {k}") for k in _ESFUERZOS}
         nombre = (f["nombre"] or "").strip() or f"fila {i}"
         try:
             if tipo.lower() in _TIPOS_COMB:
@@ -82,14 +141,26 @@ def leer_csv(texto: str) -> dict[str, dict]:
             raise ValueError(f"fila {i}: {err.errors()[0]['msg']}") from None
         except ValueError as err:
             raise ValueError(f"fila {i}: {err}") from None
-        for k in OPCIONALES:
-            if (f.get(k) or "").strip():
-                nuevo = _numero(f[k], f"fila {i}, columna {k}")
-                if p.setdefault(k, nuevo) != nuevo:
-                    raise ValueError(f"fila {i}: {k} distinto del dado antes para «{pilar}»")
     if not out:
         raise ValueError("el CSV no tiene filas")
     return out
+
+
+def pilares_a_csv(pilares: dict[str, dict]) -> str:
+    """Inversa de ``leer_csv``: una fila con los datos de cada zapata y otra por acción, con «;» y coma decimal."""
+    cols = [*COLUMNAS, *(k for k in OPCIONALES if any(k in p for p in pilares.values()))]
+    num = lambda v: str(v).replace(".", ",")      # noqa: E731
+    s = io.StringIO()
+    w = csv.DictWriter(s, cols, restval="", delimiter=";", lineterminator="\n")
+    w.writeheader()
+    for nombre, p in pilares.items():
+        datos = {k: texto_armado(p[k]) if k in ARMADOS else num(p[k]) for k in OPCIONALES if k in p}
+        if datos:
+            w.writerow({"pilar": nombre} | datos)
+        for a in [*p["acciones"], *p["combinaciones"]]:
+            w.writerow({"pilar": nombre, "nombre": a.nombre, "tipo": a.tipo} | {k: getattr(a, k, None) or "" for k in ("categoria", "origen", "grupo")}
+                       | {k: num(getattr(a, k)) for k in _ESFUERZOS})
+    return "\ufeff" + s.getvalue()
 
 
 @dataclass
@@ -97,26 +168,110 @@ class FilaLote:
     pilar: str
     resultado: Optional[Resultado] = None
     error: str = ""
+    comprobada: bool = False            # con medidas dadas; False = las ha elegido el programa
+    notas: list[str] = field(default_factory=list)
 
 
-def calcular_lote(base: Zapata, csv_texto: str, dimensiona: bool = True, **opciones) -> list[FilaLote]:
-    """Aplica a cada pilar del CSV el terreno, los materiales y los coeficientes de ``base``.
+def _preparar(base: Zapata, pilar: str, datos: dict, dimensiona: Optional[bool]) -> tuple[Zapata, bool, list[str]]:
+    """(zapata, se dimensiona, notas) de un pilar del lote."""
+    dadas = [k for k in MEDIDAS if k in datos]
+    if dadas and len(dadas) < len(MEDIDAS):
+        raise ValueError(f"faltan {', '.join(k for k in MEDIDAS if k not in datos)}: da Lx, Ly y h para comprobar la zapata, o ninguna para dimensionarla")
+    dim = not dadas if dimensiona is None else dimensiona
+    campos = base.model_dump(exclude={"acciones", "combinaciones", "nombre"}) | datos | {"nombre": pilar}
+    if dim:                             # solo cuenta la proporción
+        campos["Lx"], campos["Ly"] = max(campos["Lx"], campos["pilar_x"] + 0.1), max(campos["Ly"], campos["pilar_y"] + 0.1)
+    z = Zapata.model_validate({k: [x.model_dump() for x in v] if k in ("acciones", "combinaciones") else v.model_dump() if isinstance(v, Armado) else v
+                               for k, v in campos.items()})
+    return z, dim, [] if dim or dadas else ["medidas del proyecto, no de la tabla"]
 
-    Un pilar con error no detiene a los demás: queda en la lista con su motivo.
+
+def _calcular(z: Zapata, dim: bool, opciones: dict) -> tuple[Optional[Resultado], str]:
+    try:
+        return (dimensionar(z, **opciones) if dim else comprobar(z)), ""
+    except ValueError as err:
+        return None, _motivo(err)
+
+
+def _motivo(err: ValueError) -> str:
+    return err.errors()[0]["msg"].removeprefix("Value error, ") if isinstance(err, ValidationError) else str(err)
+
+
+def _en_paralelo(tareas: list[tuple], procesos: int, avance: Callable[[], None]) -> list[tuple[Optional[Resultado], str]]:
+    # «spawn» en todos los sistemas: la página web tiene hilos, y copiar un proceso con hilos puede bloquearlo.
+    with ProcessPoolExecutor(min(procesos, len(tareas)), mp_context=multiprocessing.get_context("spawn")) as ej:
+        futuros = [ej.submit(_calcular, *t) for t in tareas]
+        out = []
+        for f in futuros:
+            out.append(f.result())
+            avance()
+        return out
+
+
+def procesos_disponibles() -> int:
+    return max(1, min(os.cpu_count() or 1, 8))
+
+
+def calcular_lote(base: Zapata, tabla: Union[str, dict[str, dict]], dimensiona: Optional[bool] = None, procesos: int = 1,
+                  progreso: Optional[Callable[[int, int], None]] = None, **opciones) -> list[FilaLote]:
+    """Calcula cada pilar de ``tabla`` (texto CSV o lo que devuelve ``leer_csv``). Lo que la tabla no da sale de ``base``.
+
+    ``dimensiona``: None, comprueba las zapatas que traen Lx, Ly y h y dimensiona las demás; True, dimensiona todas; False, comprueba
+    todas, con las medidas de ``base`` si faltan. ``procesos`` > 1 reparte el cálculo a partir de 8 zapatas. ``progreso`` recibe
+    (hechas, total). Un pilar con error no detiene a los demás: queda en la lista con su motivo.
     """
-    filas = []
-    for pilar, datos in leer_csv(csv_texto).items():
+    if base.sismo:
+        raise ValueError("el lote no admite sismo: sus esfuerzos son de un solo pilar y se repetirían en todos. Quítalo del proyecto y comprueba "
+                         "aparte cada zapata con sismo")
+    filas, tareas, destino = [], [], []
+    for pilar, datos in (leer_csv(tabla) if isinstance(tabla, str) else tabla).items():
         try:
-            campos = base.model_dump(exclude={"acciones", "combinaciones", "nombre"}) | datos | {"nombre": pilar}
-            campos["Lx"], campos["Ly"] = max(campos["Lx"], campos["pilar_x"] + 0.1), max(campos["Ly"], campos["pilar_y"] + 0.1)
-            z = Zapata.model_validate({k: ([x.model_dump() for x in v] if k in ("acciones", "combinaciones") else v)
-                                       for k, v in campos.items()})
-            filas.append(FilaLote(pilar, dimensionar(z, **opciones) if dimensiona else comprobar(z)))
-        except ValidationError as err:
-            filas.append(FilaLote(pilar, error=err.errors()[0]["msg"].removeprefix("Value error, ")))
+            z, dim, notas = _preparar(base, pilar, datos, dimensiona)
         except ValueError as err:
-            filas.append(FilaLote(pilar, error=str(err)))
+            filas.append(FilaLote(pilar, error=_motivo(err)))
+            continue
+        filas.append(FilaLote(pilar, comprobada=not dim, notas=notas))
+        destino.append(filas[-1])
+        tareas.append((z, dim, opciones))
+    hechas = 0
+
+    def avance():
+        nonlocal hechas
+        hechas += 1
+        if progreso:
+            progreso(hechas, len(tareas))
+
+    res = None
+    if procesos > 1 and len(tareas) >= 8:
+        try:
+            res = _en_paralelo(tareas, procesos, avance)
+        except (BrokenProcessPool, OSError):                # sin permiso o sin memoria para más procesos: de una en una
+            hechas = 0
+    if res is None:
+        res = []
+        for t in tareas:
+            res.append(_calcular(*t))
+            avance()
+    for f, (r, error) in zip(destino, res):
+        f.resultado, f.error = r, error
     return filas
+
+
+def _observaciones(f: FilaLote) -> str:
+    r, z = f.resultado, f.resultado.zapata
+    out = list(f.notas)
+    if z.exc_x or z.exc_y:
+        out.append(f"pilar descentrado {z.exc_x:g} m en X y {z.exc_y:g} m en Y".replace(".", ","))
+    inf = [a for a in r.armados if a.cara == "inferior"]
+    dado = {("inferior", "X"): z.armado_x, ("inferior", "Y"): z.armado_y, ("superior", "X"): z.armado_sup_x, ("superior", "Y"): z.armado_sup_y}
+    if f.comprobada and (prop := [a.direccion for a in inf if not dado[a.cara, a.direccion]]):
+        out.append(f"armado inferior {' e '.join(prop)} propuesto por el programa, no comprobado")
+    if pat := [a.direccion for a in inf if a.patilla and dado[a.cara, a.direccion]]:
+        out.append(f"el anclaje cuenta con patilla en {' e '.join(pat)}")
+    out += [f"superior {a.direccion}: {a.texto}" + ("" if dado[a.cara, a.direccion] else " (propuesta)") for a in r.armados if a.cara == "superior"]
+    if sin := [c.nombre for c in r.comprobaciones if c.estado.value == "NO COMPROBADO"]:
+        out.append("sin comprobar: " + ", ".join(sin))
+    return "; ".join(out)
 
 
 def tabla_lote(filas: Iterable[FilaLote]) -> list[dict]:
@@ -127,15 +282,14 @@ def tabla_lote(filas: Iterable[FilaLote]) -> list[dict]:
             continue
         r, z = f.resultado, f.resultado.zapata
         inf = {a.direccion: a.texto for a in r.armados if a.cara == "inferior"}
-        sup = [f"superior {a.direccion}: {a.texto}" for a in r.armados if a.cara == "superior"]
-        sin = [c.nombre for c in r.comprobaciones if c.estado.value == "NO COMPROBADO"]
         c = r.critica
         out.append({
-            "Pilar": f.pilar, "Estado": r.estado, "Lx (m)": z.Lx, "Ly (m)": z.Ly, "h (m)": z.h,
+            "Pilar": f.pilar, "Estado": r.estado, "Cálculo": "comprobada" if f.comprobada else "dimensionada",
+            "Lx (m)": z.Lx, "Ly (m)": z.Ly, "h (m)": z.h, "D (m)": z.D,
             "Armado X": inf.get("X", ""), "Armado Y": inf.get("Y", ""),
             "Aprov. máx.": round(c.aprovechamiento, 2) if c else None, "Crítica": c.nombre if c else "",
             "Hormigón (m³)": round(z.Lx * z.Ly * z.h, 2),
-            "Observaciones": "; ".join(sup + (["sin comprobar: " + ", ".join(sin)] if sin else [])),
+            "Observaciones": _observaciones(f), "Avisos": " ".join(r.avisos),
         })
     return out
 

@@ -17,6 +17,9 @@
 - **Losas de cimentación (`foundationcalc.losas`)**, EN 1997-1 DA-2 con Anejo Nacional español y EN 1992-1-1: placa sobre
   balasto y sobre medio elástico estratificado, sin tracciones; hundimiento, subpresión (UPL), asiento, distorsión, mallas y
   refuerzos, fisuración, cortante y punzonamiento; búsqueda de canto, memoria PDF y página web.
+- **Cuadro de zapatas en una sola tabla**: el CSV de `zapatas` admite `Lx`, `Ly`, `h`, `D`, `exc_x`, `exc_y` y el armado de cada pilar.
+  Las que traen medidas se comprueban y las demás se dimensionan. También en la página web, con la tabla editable. La memoria del lote
+  empieza con el cuadro, incluidas las zapatas que dan error, y el cálculo usa varios procesos.
 - `q_Rk` en `zapatas`, `muros` y `losas`: resistencia característica al hundimiento del estudio geotécnico, comprobada en ELU con γR;v.
   Antes solo cabía `q_adm`, que se compara en ELS.
 - `talud_frontal` en `zapatas`, `muros` y `losas`: terreno descendente junto a la cimentación. Reduce el hundimiento con factores que
@@ -37,6 +40,8 @@
 
 ### Corregido
 
+- Lotes de `zapatas`: un proyecto con sismo repetía en todos los pilares los esfuerzos sísmicos de uno; ahora se rechaza. Con `--solo-comprobar`,
+  una zapata menor que su pilar se agrandaba sin avisar; ahora da error. Se leen también los CSV que Excel guarda sin UTF-8.
 - `zapatas`, `losas` y `muros`: el hundimiento se comprueba también con el CTE DB SE-C (Anejo F.1.1, γR = 3 con acciones características), y los `muros`,
   además, a vuelco y deslizamiento. Antes podían dar CUMPLE sin cumplir el CTE. `q_Rk` se comprueba también dividida por 3. **Cambia resultados**.
 - `muros`: con cohesión en el relleno, el criterio del CTE ya no puede dar CUMPLE, porque 6.2.5 pide un coeficiente de empuje no inferior a 1. **Cambia resultados**.
