@@ -11,7 +11,7 @@ from foundationcalc.muros.terreno import asientos, estabilidad_global
 
 def muro(**k):
     d = dict(H=5.0, e_coronacion=0.30, e_base=0.50, puntera=1.2, talon=3.2, canto=0.60, tierras_puntera=0.40, sobrecarga=10.0,
-             relleno=Estrato(nombre="Relleno", espesor=10, gamma=19, gamma_sat=21, phi=30),
+             relleno=Estrato(nombre="Relleno", espesor=10, gamma=19, gamma_sat=21, phi=30), tipo_relleno="granular",
              estratos=[Estrato(nombre="Grava", espesor=20, gamma=20, gamma_sat=21, phi=36, E=60)])
     return Muro(**(d | k))
 
@@ -228,7 +228,11 @@ def test_pagina_web():
         "from foundationcalc.dashboard.muro_page import pagina\npagina()", default_timeout=60).run()
     assert not at.exception
     at.button[0].click().run()
-    assert not at.exception and "CUMPLE" in at.success[0].value
+    assert not at.exception and "INCOMPLETO" in at.warning[0].value and not at.success      # el tipo de relleno se elige, no se supone
+    for tipo, estado in (("granular", "CUMPLE"), ("fino", "INCOMPLETO")):
+        at.selectbox(key="muro_tipo0").set_value(tipo).run()
+        at.button[0].click().run()
+        assert not at.exception and f"**{estado}**" in (at.success if tipo == "granular" else at.warning)[0].value
 
 
 def test_cuantias_minimas_del_alzado_segun_anejo_espanol():

@@ -410,6 +410,13 @@ def comprobar_muro(m: Muro) -> ResultadoMuro:
     if fondo < PROF_INFLUENCIA * m.B - 1e-9:
         avisos.append(f"El terreno definido llega a {_n(fondo, 1)} m bajo la base y la zona de influencia a {_n(PROF_INFLUENCIA * m.B, 1)} m: "
                       f"se ha prolongado «{m.estratos[-1].nombre}» sin que haya reconocimiento a esa profundidad.")
+    if m.relleno_fino:
+        avisos.append("Relleno de limo o arcilla: todo el cálculo, también el armado, usa el empuje activo. El CTE DB SE-C 6.2.5 pide un coeficiente "
+                      "de empuje no inferior a 1, así que el empuje real puede ser mayor.")
+        if m.tipo_relleno == "granular":
+            avisos.append("El relleno se declara granular, pero tiene c' o cu: se trata como limo o arcilla.")
+    elif m.tipo_relleno is None:
+        avisos.append("No se ha dicho si el relleno es granular o de limo o arcilla: el cálculo usa el empuje activo, que en limos y arcillas se queda corto.")
     if m.relleno.c > 0:
         avisos.append("La cohesión del relleno reduce el empuje, con grieta de tracción seca. Si la grieta puede llenarse de agua, "
                       "o el relleno se remueve al ponerlo, quítala.")
