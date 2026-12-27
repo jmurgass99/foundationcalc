@@ -46,6 +46,8 @@
 
 - `zapatas`: el canto útil de las barras según Y descuenta el diámetro real de las de X, en las que apoyan; antes suponía el suyo propio. Con barras
   más gruesas en X quedaba del lado inseguro. **Cambia resultados** si los diámetros son distintos en cada dirección.
+- `losas`: el canto útil de las barras según Y descuenta la barra más gruesa de X en esa cara, en la que apoyan; antes suponía la suya propia.
+  **Cambia resultados** si los refuerzos tienen diámetros distintos en cada dirección.
 - Lotes de `zapatas`: un proyecto con sismo repetía en todos los pilares los esfuerzos sísmicos de uno; ahora se rechaza. Con `--solo-comprobar`,
   una zapata menor que su pilar se agrandaba sin avisar; ahora da error. Se leen también los CSV que Excel guarda sin UTF-8.
 - `zapatas`, `losas` y `muros`: el hundimiento se comprueba también con el CTE DB SE-C (Anejo F.1.1, γR = 3 con acciones características), y los `muros`,

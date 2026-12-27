@@ -215,8 +215,9 @@ class _Seccion:
         self.fyd, self.fcd = l.fyk / g.gamma_s, g.alpha_cc * l.fck / g.gamma_c
         self.fctm = 0.30 * l.fck ** (2 / 3)
 
-    def d(self, phi: float, eje: str) -> float:
-        return self.l.h - (self.l.recubrimiento + phi * (0.5 if eje == "x" else 1.5)) / 1000
+    def d(self, phi: float, eje: str, exterior: Optional[float] = None) -> float:
+        """Canto útil (m). ``exterior``: la barra más gruesa de X en esa cara, en la que apoyan las de Y; vacío = ``phi``."""
+        return self.l.h - (self.l.recubrimiento + (0.0 if eje == "x" else exterior or phi) + phi / 2) / 1000
 
     def as_min(self, d: float) -> float:
         h = self.l.h * 1e3
@@ -259,13 +260,13 @@ def _wood_armer(M: np.ndarray) -> dict[tuple[str, str], np.ndarray]:
     return out
 
 
-def _zonas(l: Losa, p: Placa, sec: _Seccion, cara: str, eje: str, base: Armado, Mu, Mcp) -> tuple[list[Refuerzo], np.ndarray, bool]:
+def _zonas(l: Losa, p: Placa, sec: _Seccion, cara: str, eje: str, base: Armado, Mu, Mcp, exterior: Optional[float] = None) -> tuple[list[Refuerzo], np.ndarray, bool]:
     """Refuerzos donde la malla no basta, área dispuesta por elemento y si se ha podido armar todo."""
     from scipy.ndimage import find_objects, label
 
     A0, phi, s = _area(base), base.diametro, base.separacion
     prov = np.full(p.ne, A0)
-    nec = sec.necesaria(Mu, Mcp, phi, s, A0, sec.d(phi, eje))
+    nec = sec.necesaria(Mu, Mcp, phi, s, A0, sec.d(phi, eje, exterior))
     et, _ = label((nec > A0 * (1 + 1e-9)).reshape(p.ny, p.nx), structure=np.ones((3, 3)))
     out, ok = [], True
     for sy, sx in find_objects(et):
@@ -275,7 +276,7 @@ def _zonas(l: Losa, p: Placa, sec: _Seccion, cara: str, eje: str, base: Armado, 
         for fr in zc.DIAMETROS:
             fm = max(fr, phi)
             As = A0 + _area(Armado(diametro=fr, separacion=s))
-            d = sec.d(fm, eje)
+            d = sec.d(fm, eje, exterior)
             req = sec.necesaria(Mu[dentro], Mcp[dentro], fm, s, As, d).max()
             if As >= req:
                 break
@@ -292,6 +293,11 @@ def _zonas(l: Losa, p: Placa, sec: _Seccion, cara: str, eje: str, base: Armado, 
     return out, prov, ok
 
 
+def _mayor(base: Armado, ref: list[Refuerzo], eje: str) -> float:
+    """Diámetro de la barra más gruesa según ``eje``, malla y refuerzos."""
+    return max([base.diametro] + [r.diametro for r in ref if r.direccion == eje.upper()])
+
+
 def _armar(l: Losa, p: Placa, sec: _Seccion, cara: str, Mu: dict, Mcp: dict):
     """La malla corrida de una cara, igual en las dos direcciones, y sus refuerzos con menos acero en total."""
     dada = l.base_inferior if cara == "inferior" else l.base_superior
@@ -302,7 +308,7 @@ def _armar(l: Losa, p: Placa, sec: _Seccion, cara: str, Mu: dict, Mcp: dict):
             continue
         total, ref, provs, bien = 2 * _area(a) * l.Lx * l.Ly, [], {}, True
         for e in "xy":
-            r, prov, ok = _zonas(l, p, sec, cara, e, a, Mu[cara, e], Mcp[cara, e])
+            r, prov, ok = _zonas(l, p, sec, cara, e, a, Mu[cara, e], Mcp[cara, e], _mayor(a, ref, "x") if e == "y" else None)
             ref += r
             provs[e] = prov
             bien &= ok
@@ -592,8 +598,8 @@ def _hormigon(l: Losa, an: _Analisis, combs: dict[str, list[Comb]]):
         for e in "xy":
             k = (cara, e)
             provs[k] = prov[e]
-            fmax = max([base.diametro] + [r.diametro for r in ref if r.direccion == e.upper()])
-            d = sec.d(fmax, e)
+            fmax = _mayor(base, ref, e)
+            d = sec.d(fmax, e, _mayor(base, ref, "x"))
             Rd = np.array([sec.m_rd(x, d) for x in prov[e]])
             i = int(np.argmax(np.where(Rd > 0, Mu[k] / np.maximum(Rd, 1e-9), np.where(Mu[k] > 0, 1e9, 0))))
             nr = sum(r.direccion == e.upper() for r in ref)
