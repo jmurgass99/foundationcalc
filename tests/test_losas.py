@@ -305,3 +305,23 @@ def test_el_solver_antiguo_no_llama_convergencia_a_un_ciclo():
     r = mat.solve()
     activos = np.setdiff1d(np.arange(len(r.w)), r.uplift_nodes)
     assert not r.converged or r.w[activos].min() >= -1e-3 * np.abs(r.w).max()
+
+
+def test_segunda_capa_apoya_en_el_refuerzo_mas_grueso_de_x():
+    l = losa()
+    sec = lc._Seccion(l)
+    rec = l.recubrimiento
+    assert sec.d(12, "y", 20) == pytest.approx(l.h - (rec + 20 + 6) / 1000) and sec.d(20, "x", 32) == pytest.approx(l.h - (rec + 10) / 1000)
+    # Momento mayor según X: refuerzo más grueso en X que en Y, y la comprobación en Y descuenta el de X
+    ap = [Apoyo(nombre=k, x=x, y=3, bx=0.5, by=0.5) for k, x in (("A", 1), ("B", 9))]
+    malla = Armado(diametro=12, separacion=200)
+    r = comprobar_losa(losa(Lx=10, Ly=6, h=0.6, apoyos=ap, base_inferior=malla, base_superior=malla, hipotesis=[
+        Hipotesis(nombre="G", tipo="G", cargas=[CargaApoyo(apoyo=k, N=1500) for k in "AB"])]))
+    for cara, clave in (("inferior", "flexion_inf_y"), ("superior", "flexion_sup_y")):
+        mayor = {e: max([12] + [z.diametro for z in r.refuerzos if (z.cara, z.direccion) == (cara, e)]) for e in "XY"}
+        if mayor["X"] > mayor["Y"] == 12:
+            sec = lc._Seccion(r.losa)
+            assert r[clave].Rd == pytest.approx(sec.m_rd(lc._area(malla), 0.6 - (r.losa.recubrimiento + mayor["X"] + 6) / 1000))
+            break
+    else:
+        pytest.fail("el caso ya no pone más barra en X que en Y")
