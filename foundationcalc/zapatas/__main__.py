@@ -9,7 +9,10 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from .calculo import comprobar, dimensionar
-from .entrada import PLANTILLA_CSV, PLANTILLA_CSV_NSR10, FilaLote, calcular_lote, cargar, guardar, leer_texto, procesos_disponibles, tabla_a_csv, tabla_lote
+from .entrada import (
+    PLANTILLA_CSV, PLANTILLA_CSV_NSR10, FilaLote, calcular_lote, cargar, guardar, leer_csv, leer_texto, pilares_a_csv, procesos_disponibles, tabla_a_csv, tabla_lote,
+)
+from .etabs import hipotesis_a_csv, importar, leer_hipotesis, leer_reacciones, plantilla_hipotesis
 from .memoria import memoria_pdf
 from .modelo import Accion, Estrato, Zapata
 from .modelo_nsr10 import AccionNSR10, ZapataNSR10
@@ -34,6 +37,25 @@ def _ejemplo_nsr10() -> ZapataNSR10:
                   AccionNSR10(nombre="Ey", tipo="E", direccion="y", N=20, Mx=60, Vy=25)])
 
 
+def _importar(a: argparse.Namespace, norma: str) -> dict[str, dict] | None:
+    """Cuadro con las reacciones de --etabs, o None si solo se ha creado la tabla de hipótesis."""
+    if not a.hipotesis:
+        raise ValueError("--etabs necesita --hipotesis: el CSV que dice qué es cada caso. Si no existe, se crea")
+    tabla = leer_reacciones(a.etabs, a.unidades, "etiqueta" if a.por_etiqueta else "nudo")
+    ruta = Path(a.hipotesis)
+    if not ruta.exists():
+        ruta.write_text(hipotesis_a_csv(plantilla_hipotesis(tabla, norma), norma), encoding="utf-8")
+        print(f"Creado {ruta} con {len(tabla.casos)} casos. Rellena la columna «tipo» y repite la orden.")
+        return None
+    medidas = leer_csv(leer_texto(Path(a.csv).read_bytes()), norma, solo_medidas=True) if a.csv else None
+    imp = importar(tabla, leer_hipotesis(leer_texto(ruta.read_bytes()), norma), norma, medidas)
+    for x in imp.avisos:
+        print(f"Aviso: {x}")
+    if a.cuadro:
+        Path(a.cuadro).write_text(pilares_a_csv(imp.pilares), encoding="utf-8")
+    return imp.pilares
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="foundationcalc-zapatas", description="Zapatas aisladas según Eurocódigo y CTE (España) o NSR-10 (Colombia); la norma va en el JSON")
     ap.add_argument("proyecto", help="JSON con terreno, materiales y acciones")
@@ -46,6 +68,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--salida", help="escribe la tabla resumen en CSV")
     ap.add_argument("--plantilla", action="store_true", help="crea el JSON (y el CSV, con --csv) de ejemplo y termina")
     ap.add_argument("--norma", choices=["EC", "NSR-10"], default="EC", help="norma de los ficheros que crea --plantilla")
+    ap.add_argument("--etabs", help="tabla «Joint Reactions» de ETABS o SAP2000 (xlsx o csv). Las medidas de las zapatas van en --csv, sin acciones")
+    ap.add_argument("--hipotesis", help="CSV que dice qué es cada caso de --etabs. Si no existe, se crea con los casos del modelo para rellenarlo")
+    ap.add_argument("--unidades", help="de --etabs, solo si la tabla no trae su fila de unidades, p. ej. kN-m")
+    ap.add_argument("--por-etiqueta", action="store_true", help="en --etabs, nombra las zapatas con el Label y no con el Unique Name")
+    ap.add_argument("--cuadro", help="con --etabs, guarda el cuadro importado en CSV, con esfuerzos sobre la zapata")
     a = ap.parse_args(argv)
     try:
         if a.plantilla:
@@ -59,8 +86,16 @@ def main(argv: list[str] | None = None) -> int:
                 Path(a.csv).write_text(PLANTILLA_CSV_NSR10 if nsr else PLANTILLA_CSV, encoding="utf-8-sig")
             return 0
         z = cargar(a.proyecto)
-        if a.csv:
-            filas = calcular_lote(z, leer_texto(Path(a.csv).read_bytes()), False if a.solo_comprobar else True if a.dimensionar else None,
+        if a.etabs:
+            cuadro = _importar(a, getattr(z, "norma", "EC"))
+            if cuadro is None:
+                return 0
+        elif a.hipotesis or a.cuadro or a.unidades or a.por_etiqueta:
+            raise ValueError("--hipotesis, --unidades, --por-etiqueta y --cuadro solo valen con --etabs")
+        else:
+            cuadro = leer_texto(Path(a.csv).read_bytes()) if a.csv else None
+        if cuadro is not None:
+            filas = calcular_lote(z, cuadro, False if a.solo_comprobar else True if a.dimensionar else None,
                                   procesos=procesos_disponibles())
         else:
             filas = [FilaLote(z.nombre, comprobar(z) if a.solo_comprobar else dimensionar(z), comprobada=a.solo_comprobar)]
@@ -73,7 +108,7 @@ def main(argv: list[str] | None = None) -> int:
             Path(a.salida).write_text(tabla_a_csv(tabla), encoding="utf-8")
         buenas = [f.resultado for f in filas if f.resultado]
         if a.pdf:
-            Path(a.pdf).write_bytes(memoria_pdf(buenas, proyecto=Path(a.proyecto).stem, resumen=tabla if a.csv else None))
+            Path(a.pdf).write_bytes(memoria_pdf(buenas, proyecto=Path(a.proyecto).stem, resumen=tabla if cuadro is not None else None))
     except (OSError, ValueError, ValidationError) as err:
         print(f"Error: {err}", file=sys.stderr)
         return 2

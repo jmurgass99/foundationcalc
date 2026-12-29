@@ -17,7 +17,7 @@ from typing import Callable, Iterable, Optional, Union
 from pydantic import ValidationError
 
 from .calculo import comprobar, dimensionar
-from .modelo import Accion, Armado, CombinacionDirecta, Resultado, Zapata
+from .modelo import Accion, Armado, CombinacionDirecta, Comprobacion, Estado, Resultado, Zapata
 from .modelo_nsr10 import BARRAS, AccionNSR10, CombinacionNSR10, ZapataNSR10, numero_barra
 
 COLUMNAS = ("pilar", "nombre", "tipo", "categoria", "origen", "grupo", "N", "Mx", "My", "Vx", "Vy")
@@ -25,7 +25,8 @@ COLUMNAS_NSR10 = ("pilar", "nombre", "tipo", "grupo", "direccion", "servicio", "
 MEDIDAS = ("Lx", "Ly", "h")
 GEOMETRIA = ("pilar_x", "pilar_y", *MEDIDAS, "D", "exc_x", "exc_y")
 ARMADOS = ("armado_x", "armado_y", "armado_sup_x", "armado_sup_y")
-OPCIONALES = GEOMETRIA + ARMADOS
+PENDIENTE = "pendiente"           # dato que falta: con texto, el resultado no puede ser CUMPLE
+OPCIONALES = GEOMETRIA + ARMADOS + (PENDIENTE,)
 _ESFUERZOS = ("N", "Mx", "My", "Vx", "Vy")
 _TIPOS_COMB = {"elu": "ELU", "equ": "EQU", "els-car": "ELS-car", "els-cp": "ELS-cp"}
 
@@ -141,12 +142,13 @@ def _fila_nsr10(f: dict, i: int, nombre: str, tipo: str, v: dict):
     raise ValueError(f"tipo «{tipo}» no válido con la NSR-10: usa D, L, Lr, Gr (granizo), Le, W, E, resistencia o servicio")
 
 
-def leer_csv(texto: str, norma: str = "EC") -> dict[str, dict]:
+def leer_csv(texto: str, norma: str = "EC", solo_medidas: bool = False) -> dict[str, dict]:
     """Agrupa las filas por pilar: {pilar: {"acciones": [...], "combinaciones": [...], "pilar_x": ..., "Lx": ..., "armado_x": ...}}.
 
     Admite «;» con coma decimal (Excel en español), «,» con punto decimal y tabulador. Los datos de la zapata (``OPCIONALES``) van
     en cualquier fila de su pilar, o en una propia sin acción; si se repiten, tienen que coincidir. ``norma``: «EC» o «NSR-10», que
-    cambia las columnas (``COLUMNAS`` o ``COLUMNAS_NSR10``) y los tipos de acción.
+    cambia las columnas (``COLUMNAS`` o ``COLUMNAS_NSR10``) y los tipos de acción. ``solo_medidas``: basta la columna pilar, para las
+    tablas sin acciones. En ``pendiente`` se escribe lo que falta por saber de esa zapata: mientras tenga texto, no puede dar CUMPLE.
     """
     texto = texto.lstrip("\ufeff")
     cab = texto.splitlines()[0] if texto.strip() else ""
@@ -154,7 +156,7 @@ def leer_csv(texto: str, norma: str = "EC") -> dict[str, dict]:
     lector = csv.DictReader(io.StringIO(texto), delimiter=sep)
     campos = [(c or "").strip() for c in (lector.fieldnames or [])]
     lector.fieldnames = campos
-    faltan = [c for c in ("pilar", "nombre", "tipo", "N") if c not in campos]
+    faltan = [c for c in (("pilar",) if solo_medidas else ("pilar", "nombre", "tipo", "N")) if c not in campos]
     if faltan:
         raise ValueError(f"faltan columnas en el CSV: {', '.join(faltan)}")
     columnas, fila = (COLUMNAS_NSR10, _fila_nsr10) if norma == "NSR-10" else (COLUMNAS, _fila_ec)
@@ -167,14 +169,14 @@ def leer_csv(texto: str, norma: str = "EC") -> dict[str, dict]:
             continue
         if None in f:
             raise ValueError(f"fila {i}: hay más valores que columnas (¿coma decimal con separador «,»?)")
-        pilar, tipo = (f["pilar"] or "").strip(), (f["tipo"] or "").strip()
+        pilar, tipo = (f["pilar"] or "").strip(), (f.get("tipo") or "").strip()
         if not pilar:
             raise ValueError(f"fila {i}: falta el nombre del pilar")
         p = out.setdefault(pilar, {"acciones": [], "combinaciones": []})
         for k in OPCIONALES:
             if (f.get(k) or "").strip():
                 try:
-                    nuevo = leer_armado(f[k]) if k in ARMADOS else _numero(f[k], f"columna {k}")
+                    nuevo = leer_armado(f[k]) if k in ARMADOS else f[k].strip() if k == PENDIENTE else _numero(f[k], f"columna {k}")
                 except ValueError as err:
                     raise ValueError(f"fila {i}: {err}") from None
                 if p.setdefault(k, nuevo) != nuevo:
@@ -205,7 +207,7 @@ def pilares_a_csv(pilares: dict[str, dict]) -> str:
     w = csv.DictWriter(s, cols, restval="", delimiter=";", lineterminator="\n")
     w.writeheader()
     for nombre, p in pilares.items():
-        datos = {k: texto_armado(p[k]) if k in ARMADOS else num(p[k]) for k in OPCIONALES if k in p}
+        datos = {k: texto_armado(p[k]) if k in ARMADOS else p[k] if k == PENDIENTE else num(p[k]) for k in OPCIONALES if k in p}
         if datos:
             w.writerow({"pilar": nombre} | datos)
         for a in [*p["acciones"], *p["combinaciones"]]:
@@ -231,7 +233,7 @@ def _preparar(base: Zapata | ZapataNSR10, pilar: str, datos: dict, dimensiona: O
     if dadas and len(dadas) < len(MEDIDAS):
         raise ValueError(f"faltan {', '.join(k for k in MEDIDAS if k not in datos)}: da Lx, Ly y h para comprobar la zapata, o ninguna para dimensionarla")
     dim = not dadas if dimensiona is None else dimensiona
-    campos = base.model_dump(exclude={"acciones", "combinaciones", "nombre"}) | datos | {"nombre": pilar}
+    campos = base.model_dump(exclude={"acciones", "combinaciones", "nombre"}) | {k: v for k, v in datos.items() if k != PENDIENTE} | {"nombre": pilar}
     if dim:                             # solo cuenta la proporción
         campos["Lx"], campos["Ly"] = max(campos["Lx"], campos["pilar_x"] + 0.1), max(campos["Ly"], campos["pilar_y"] + 0.1)
     z = type(base).model_validate({k: [x.model_dump() for x in v] if k in ("acciones", "combinaciones") else v.model_dump() if isinstance(v, Armado) else v
@@ -276,7 +278,7 @@ def calcular_lote(base: Zapata | ZapataNSR10, tabla: Union[str, dict[str, dict]]
     if isinstance(base, Zapata) and base.sismo:
         raise ValueError("el lote no admite sismo: sus esfuerzos son de un solo pilar y se repetirían en todos. Quítalo del proyecto y comprueba "
                          "aparte cada zapata con sismo")
-    filas, tareas, destino = [], [], []
+    filas, tareas, destino, pendientes = [], [], [], []
     for pilar, datos in (leer_csv(tabla, getattr(base, "norma", "EC")) if isinstance(tabla, str) else tabla).items():
         try:
             z, dim, notas = _preparar(base, pilar, datos, dimensiona)
@@ -285,6 +287,7 @@ def calcular_lote(base: Zapata | ZapataNSR10, tabla: Union[str, dict[str, dict]]
             continue
         filas.append(FilaLote(pilar, comprobada=not dim, notas=notas))
         destino.append(filas[-1])
+        pendientes.append(datos.get(PENDIENTE))
         tareas.append((z, dim, opciones))
     hechas = 0
 
@@ -305,8 +308,12 @@ def calcular_lote(base: Zapata | ZapataNSR10, tabla: Union[str, dict[str, dict]]
         for t in tareas:
             res.append(_calcular(*t))
             avance()
-    for f, (r, error) in zip(destino, res):
+    for f, (r, error), falta in zip(destino, res, pendientes):
         f.resultado, f.error = r, error
+        if r and falta:
+            r.comprobaciones.append(Comprobacion(clave="datos_pendientes", nombre="Datos de partida", norma="Columna «pendiente» del cuadro",
+                                                 estado=Estado.NO_COMPROBADO, detalle=falta))
+            f.notas.append(f"pendiente: {falta}")
     return filas
 
 

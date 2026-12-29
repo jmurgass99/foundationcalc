@@ -8,8 +8,9 @@ from pydantic import ValidationError
 
 from foundationcalc.zapatas import PSI, AccionSismica, Coeficientes, Resultado, Zapata, ZapataNSR10, comprobar, dimensionar, memoria_pdf
 from foundationcalc.zapatas.__main__ import _ejemplo, _ejemplo_nsr10
+from foundationcalc.zapatas.etabs import hipotesis_a_csv, importar, leer_hipotesis, leer_reacciones, plantilla_hipotesis
 from foundationcalc.zapatas.entrada import (
-    ARMADOS, GEOMETRIA, OPCIONALES, PLANTILLA_CSV, PLANTILLA_CSV_NSR10, calcular_lote, leer_armado, leer_csv, leer_proyecto, leer_texto, pilares_a_csv, procesos_disponibles,
+    ARMADOS, GEOMETRIA, OPCIONALES, PENDIENTE, PLANTILLA_CSV, PLANTILLA_CSV_NSR10, calcular_lote, leer_armado, leer_csv, leer_proyecto, leer_texto, pilares_a_csv, procesos_disponibles,
     tabla_a_csv, tabla_lote, texto_armado,
 )
 
@@ -294,7 +295,8 @@ def _cuadro(pilares: dict[str, dict], v: int) -> dict[str, dict]:
     ayuda = "Ø16 c/200 mm, Ø16c/20 o 7Ø16 c/25 cm. Vacío: el de la otra pestaña o, si no hay, lo propone el programa"
     df = st.data_editor(df, hide_index=True, disabled=["pilar"], width="stretch", key=f"cuadro{v}", column_config={
         c: st.column_config.NumberColumn(f"{c} (m)", format="%.2f") for c in GEOMETRIA} | {
-        c: texto(t, help=ayuda) for c, t in zip(ARMADOS, ("armado X", "armado Y", "superior X", "superior Y"))})
+        c: texto(t, help=ayuda) for c, t in zip(ARMADOS, ("armado X", "armado Y", "superior X", "superior Y"))} | {
+        PENDIENTE: texto(help="Lo que falta por saber de esta zapata. Mientras tenga texto, el resultado no puede ser CUMPLE")})
     out = {}
     for f in _filas(df):
         nombre = f.pop("pilar")
@@ -306,6 +308,49 @@ def _cuadro(pilares: dict[str, dict], v: int) -> dict[str, dict]:
     return out
 
 
+def _de_csv(norma: str) -> tuple[tuple, dict[str, dict] | None]:
+    st.download_button("Plantilla CSV", "\ufeff" + (PLANTILLA_CSV if norma == "EC" else PLANTILLA_CSV_NSR10), "zapatas_entrada.csv", "text/csv")
+    f = st.file_uploader("CSV de zapatas", type=["csv", "txt"])
+    if f is None:
+        return (), None
+    clave = (f.file_id, norma)
+    ss = st.session_state
+    return clave, ss["lote_pilares"] if ss.get("lote_fichero") == clave else leer_csv(leer_texto(f.getvalue()), norma)
+
+
+def _de_etabs(norma: str) -> tuple[tuple, dict[str, dict] | None]:
+    """Reacciones del modelo, qué es cada caso y, si se quiere, las medidas de las zapatas."""
+    st.write("Exporta de ETABS la tabla «Joint Reactions» a Excel, con «Base Reactions» si puedes, y di qué es cada caso. "
+             "Un caso sin tipo deja todas las zapatas en INCOMPLETO.")
+    c = st.columns(3)
+    f = c[0].file_uploader("Reacciones (xlsx o csv)", type=["xlsx", "csv", "txt"], key="etabs_reacciones")
+    h = c[1].file_uploader("Hipótesis guardadas (CSV, opcional)", type=["csv", "txt"], key="etabs_hipotesis")
+    m = c[2].file_uploader("Medidas de las zapatas (CSV, opcional)", type=["csv", "txt"], key="etabs_medidas")
+    if f is None:
+        return (), None
+    c = st.columns(3)
+    unidades = c[0].text_input("Unidades, si la tabla no las trae", placeholder="kN-m", key="etabs_unidades").strip() or None
+    por = c[1].selectbox("Nombre de cada zapata", ["nudo", "etiqueta"], key="etabs_por",
+                         format_func={"nudo": "Unique Name (Joint en SAP2000)", "etiqueta": "Label"}.get)
+    tabla = leer_reacciones(f.getvalue(), unidades, por)
+    guardadas = {x["caso"]: x for x in leer_hipotesis(leer_texto(h.getvalue()), norma)} if h else {}
+    filas = [x | {k: v for k, v in guardadas.get(x["caso"], {}).items() if k != "clase"} for x in plantilla_hipotesis(tabla, norma)]
+    tipos = ["D", "L", "Lr", "Gr", "Le", "W", "E", "resistencia", "servicio", "omitir"] if norma == "NSR-10" else [
+        "G", "Q", "ELU", "EQU", "ELS-car", "ELS-cp", "sismo", "omitir"]
+    df = st.data_editor(pd.DataFrame(filas), hide_index=True, disabled=["caso", "clase"], width="stretch",
+                        key=f"etabs_casos_{f.file_id}_{h.file_id if h else ''}_{norma}_{por}", column_config={
+                            "tipo": st.column_config.SelectboxColumn(options=tipos),
+                            "factor": st.column_config.TextColumn(help="Multiplica un caso simple, p. ej. 1/R si el espectro no está reducido")})
+    hipotesis = [{k: "" if v is None or pd.isna(v) else str(v) for k, v in x.items()} for x in df.to_dict("records")]
+    st.download_button("Guardar las hipótesis (CSV)", hipotesis_a_csv(hipotesis, norma), "hipotesis.csv", "text/csv")
+    imp = importar(tabla, hipotesis, norma, leer_csv(leer_texto(m.getvalue()), norma, solo_medidas=True) if m else None)
+    for x in imp.avisos:
+        st.info(x)
+    if not any(x["tipo"] for x in hipotesis):
+        return (), None
+    return (f.file_id, norma, unidades, por, m.file_id if m else "", hipotesis_a_csv(hipotesis, norma)), imp.pilares
+
+
 def _lote() -> None:
     base = st.session_state.get("zapata_actual")
     if base is None:
@@ -314,19 +359,19 @@ def _lote() -> None:
     st.write("Sube una tabla con las acciones de todos los pilares y, si ya las tienes, las medidas y el armado de cada zapata. "
              "Lo que la tabla deja vacío, y el terreno, los materiales y los coeficientes, salen de la otra pestaña.")
     norma = getattr(base, "norma", "EC")
-    st.download_button("Plantilla CSV", "\ufeff" + (PLANTILLA_CSV if norma == "EC" else PLANTILLA_CSV_NSR10), "zapatas_entrada.csv", "text/csv")
-    f = st.file_uploader("CSV de zapatas", type=["csv", "txt"])
-    if f is None:
-        return
     ss = st.session_state
+    etabs = st.radio("Origen de las cargas", [False, True], horizontal=True, key="lote_origen", format_func={
+        False: "Tabla de zapatas (CSV)", True: "Reacciones de ETABS o SAP2000"}.get)
     try:
-        if ss.get("lote_fichero") != (f.file_id, norma):
+        clave, pilares = _de_etabs(norma) if etabs else _de_csv(norma)
+        if pilares is None:
+            return
+        if ss.get("lote_fichero") != clave:
             ss.pop("lote_res", None)
-            ss.pop("lote_fichero", None)
-            ss["lote_pilares"] = leer_csv(leer_texto(f.getvalue()), norma)
-            ss["lote_fichero"], ss["lote_version"] = (f.file_id, norma), ss.get("lote_version", 0) + 1
+            ss["lote_pilares"], ss["lote_fichero"], ss["lote_version"] = pilares, clave, ss.get("lote_version", 0) + 1
         pilares = _cuadro(ss["lote_pilares"], ss["lote_version"])
-    except ValueError as err:
+    except (ValueError, ValidationError) as err:
+        ss.pop("lote_fichero", None)
         st.error(_error(err))
         return
     todas = st.radio("Qué hacer", [False, True], horizontal=True, key="lote_modo", format_func={
@@ -391,7 +436,7 @@ def pagina() -> None:
         st.session_state["zapata_version"] = st.session_state.get("zapata_version", 0) + 1
     st.caption("EN 1997-1 DA-2 con Anejo Nacional español y EN 1992-1-1. Situación persistente y, si das sus esfuerzos, sísmica." if norma == "EC" else
                "Títulos B, C y H, con las combinaciones del Decreto 092 de 2011. Al cambiar de norma se abre el ejemplo de la otra: los datos no se traducen.")
-    una, lote = st.tabs(["Una zapata", "Cuadro de zapatas (CSV)"])
+    una, lote = st.tabs(["Una zapata", "Cuadro de zapatas"])
     st.session_state.pop("zapata_actual", None)
     with una:
         _una(st.session_state["zapata_base"], st.session_state.get("zapata_version", 0))
