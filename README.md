@@ -52,6 +52,7 @@ El JSON lleva lo común (terreno, materiales, coeficientes) y la tabla, lo de ca
 | `categoria`, `origen`, `grupo`, `Mx`, `My`, `Vx`, `Vy` | Resto de la acción |
 | `pilar_x`, `pilar_y`, `Lx`, `Ly`, `h`, `D`, `exc_x`, `exc_y` | Medidas en m. En una fila propia del pilar, sin acción, o en cualquiera de las suyas |
 | `armado_x`, `armado_y`, `armado_sup_x`, `armado_sup_y` | `Ø16 c/200 mm`, `Ø16c/20` o `7Ø16 c/25 cm`. Sin unidad, menos de 50 son centímetros |
+| `pendiente` | Lo que falta por saber de esa zapata. Mientras tenga texto, el resultado no puede ser CUMPLE |
 
 Las zapatas que traen `Lx`, `Ly` y `h` se comprueban tal cual; las demás se dimensionan. `--dimensionar` y `--solo-comprobar` lo
 cambian para todas. Lo que la tabla deja vacío sale del JSON; si tampoco está ahí el armado, lo propone el programa y el cuadro lo dice.
@@ -73,6 +74,26 @@ de 2011). `E` son las fuerzas sísmicas ya reducidas (Fs/R). En `W`, `servicio` 
 resistencia. El refuerzo se escribe con las barras del C.3.5: `12 No. 4 c/190 mm` o `#5@20`. Comprueba capacidad portante (Título H o la
 admisible del estudio), volcamiento, deslizamiento, asentamiento, cortante en una y dos direcciones, flexión, refuerzo mínimo, desarrollo y
 aplastamiento, y dimensiona. Sin fuerzas sísmicas o sin descartar la licuación, el resultado es INCOMPLETO.
+
+### Reacciones de ETABS o SAP2000
+
+Exporta a Excel la tabla «Joint Reactions» (y «Base Reactions», con la que se comprueba la suma) y:
+
+```bash
+pip install -e ".[etabs]"
+foundationcalc-zapatas proyecto.json --etabs reacciones.xlsx --hipotesis hipotesis.csv   # crea hipotesis.csv con los casos del modelo
+# rellena la columna «tipo» de cada caso y repite; con --csv se dan las medidas y el armado de las zapatas
+foundationcalc-zapatas proyecto.json --etabs reacciones.xlsx --hipotesis hipotesis.csv --csv medidas.csv --cuadro cuadro.csv --pdf memoria.pdf
+```
+
+- `tipo` es el mismo del cuadro (G, Q, ELU… o D, L, W, E, resistencia…), `omitir` o, con Eurocódigo, `sismo`, que deja el resultado INCOMPLETO.
+  Un caso sin tipo, o que falte en algún apoyo, también. Una combinación del modelo no puede entrar como acción: se mayoraría dos veces.
+- Las unidades son las de la tabla. Signos: `N = FZ`, `Vx = −FX`, `Vy = −FY`, `Mx = +MX`, `My = −MY`, porque la tabla da la reacción sobre la
+  estructura y no la carga sobre la zapata. Los lados `Lx` y `Ly` son paralelos a los ejes globales del modelo.
+- En las envolventes y los espectros se pierde qué esfuerzos son simultáneos: se prueban todas las combinaciones de máximos y mínimos,
+  del lado seguro. Con la NSR-10, los espectros de cada dirección se combinan al 100 % y al 30 %, y `factor` admite 1/R si no están reducidos.
+
+En la página web está en «Cuadro de zapatas», con el origen «Reacciones de ETABS o SAP2000».
 
 ## Muros en ménsula
 

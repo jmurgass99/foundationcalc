@@ -24,6 +24,9 @@
 - **Cuadro de zapatas en una sola tabla**: el CSV de `zapatas` admite `Lx`, `Ly`, `h`, `D`, `exc_x`, `exc_y` y el armado de cada pilar.
   Las que traen medidas se comprueban y las demás se dimensionan. También en la página web, con la tabla editable. La memoria del lote
   empieza con el cuadro, incluidas las zapatas que dan error, y el cálculo usa varios procesos.
+- **Reacciones de ETABS y SAP2000 (`zapatas.etabs`)**: la tabla «Joint Reactions», en Excel o CSV, pasa al cuadro de zapatas con sus unidades y
+  signos. Envolventes y espectros, con todas las combinaciones de signo. No deja entrar una combinación como acción simple. También en la página web.
+- Columna `pendiente` en el cuadro de zapatas: mientras tenga texto, el resultado no puede ser CUMPLE.
 - `q_Rk` en `zapatas`, `muros` y `losas`: resistencia característica al hundimiento del estudio geotécnico, comprobada en ELU con γR;v.
   Antes solo cabía `q_adm`, que se compara en ELS.
 - `talud_frontal` en `zapatas`, `muros` y `losas`: terreno descendente junto a la cimentación. Reduce el hundimiento con factores que
